@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lidar-scene viewer</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #111; color: #eee; font: 14px/1.45 system-ui, sans-serif; }
+  canvas { display: block; }
+  #panel { position: fixed; top: 12px; left: 12px; width: 290px; padding: 12px 14px; border-radius: 8px; background: rgba(18, 20, 26, 0.82); backdrop-filter: blur(6px); }
+  #panel h1 { margin: 0 0 10px; font-size: 15px; }
+  .button, button { display: inline-block; margin: 0 6px 6px 0; padding: 5px 10px; border: 1px solid #556; border-radius: 5px; background: #2a2e38; color: #eee; font: inherit; cursor: pointer; }
+  button:disabled { opacity: 0.4; cursor: default; }
+  #status { margin: 6px 0 0; color: #bbc; }
+  #help { margin: 8px 0 0; color: #99a; font-size: 12px; }
+  #info { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 10px 0 0; padding-top: 8px; border-top: 1px solid #445; }
+  #info:empty { display: none; }
+  #info dt { color: #99a; }
+  #info dd { margin: 0; }
+  #drop { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(70, 130, 220, 0.25); font-size: 22px; pointer-events: none; }
+  body.dragging #drop { display: flex; }
+</style>
+</head>
+<body>
+<div id="panel">
+  <h1>lidar-scene viewer</h1>
+  <label class="button">Open a .glb<input id="file" type="file" accept=".glb" hidden></label>
+  <button id="sky" disabled>Night sky</button>
+  <button id="walk" disabled>Walk (F)</button>
+  <p id="status">Drop a GLB made by lidar-scene anywhere, or open one.</p>
+  <p id="help" hidden>Drag to turn, scroll to zoom, right-drag to pan, click a building for its details.
+    Walk: W A S D or arrows, Shift to run, the mouse to look around, Esc to stop.</p>
+  <dl id="info"></dl>
+</div>
+<div id="drop">Drop the .glb</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+
+const EYE_HEIGHT = 1.7;
+const ATMOSPHERES = {
+  day: { top: '#5b8fd1', horizon: '#dce6ef', fog: '#cfdbe6', button: 'Night sky' },
+  night: { top: '#03050c', horizon: '#1b2232', fog: '#121826', button: 'Day sky' },
+};
+
+const panel = {
+  file: document.getElementById('file'),
+  sky: document.getElementById('sky'),
+  walk: document.getElementById('walk'),
+  status: document.getElementById('status'),
+  help: document.getElementById('help'),
+  info: document.getElementById('info'),
+};
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0xcfdbe6, 300, 1500);
+const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.3, 30000);
+camera.position.set(150, 120, 150);
+
+const orbit = new OrbitControls(camera, renderer.domElement);
+orbit.enableDamping = true;
+orbit.maxPolarAngle = Math.PI * 0.495;
+const walker = new PointerLockControls(camera, document.body);
+
+const skyColors = { top: { value: new THREE.Color() }, horizon: { value: new THREE.Color() } };
+const sky = new THREE.Mesh(
+  new THREE.SphereGeometry(10000, 32, 16),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: skyColors,
+    vertexShader: `
+      varying vec3 direction;
+      void main() {
+        direction = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      uniform vec3 top;
+      uniform vec3 horizon;
+      varying vec3 direction;
+      void main() {
+        float height = clamp(direction.y, 0.0, 1.0);
+        gl_FragColor = vec4(mix(horizon, top, pow(height, 0.6)), 1.0);
+        #include <colorspace_fragment>
+      }`,
+  }),
+);
+sky.renderOrder = -1;
+scene.add(sky);
+
+let atmosphere = 'day';
+function setAtmosphere(name) {
+  atmosphere = name;
+  const colors = ATMOSPHERES[name];
+  skyColors.top.value.set(colors.top);
+  skyColors.horizon.value.set(colors.horizon);
+  scene.fog.color.set(colors.fog);
+  panel.sky.textContent = colors.button;
+}
+setAtmosphere('day');
+
+let model = null;
+let buildings = [];
+let outline = null;
+const loader = new GLTFLoader();
+
+function load(url, name, bytes) {
+  panel.status.textContent = `Loading ${name}...`;
+  loader.load(
+    url,
+    (gltf) => show(gltf, name, bytes),
+    undefined,
+    (error) => { panel.status.textContent = `Could not read ${name}: ${error.message}`; },
+  );
+}
+
+function show(gltf, name, bytes) {
+  if (model) {
+    scene.remove(model);
+    model.traverse((object) => object.geometry?.dispose());
+  }
+  clearSelection();
+  model = gltf.scene;
+  scene.add(model);
+  buildings = model.userData.buildings ?? [];
+  setAtmosphere(model.userData.night ? 'night' : 'day');
+
+  const box = new THREE.Box3().setFromObject(model);
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3()).length();
+  scene.fog.near = size * 0.5;
+  scene.fog.far = size * 2.5;
+  orbit.target.copy(center);
+  camera.position.copy(center).add(new THREE.Vector3(size * 0.35, size * 0.3, size * 0.35));
+  orbit.update();
+
+  let triangles = 0;
+  model.traverse((object) => {
+    if (object.isMesh) triangles += (object.geometry.index?.count ?? object.geometry.attributes.position.count) / 3;
+  });
+  const weight = bytes ? `, ${(bytes / 1e6).toFixed(1)} MB` : '';
+  panel.status.textContent = `${name}: ${(triangles / 1e6).toFixed(2)} M triangles, ${buildings.length} buildings${weight}`;
+  panel.sky.disabled = false;
+  panel.walk.disabled = false;
+  panel.help.hidden = false;
+}
+
+panel.file.addEventListener('change', () => {
+  const file = panel.file.files[0];
+  if (file) load(URL.createObjectURL(file), file.name, file.size);
+});
+addEventListener('dragover', (event) => { event.preventDefault(); document.body.classList.add('dragging'); });
+addEventListener('dragleave', () => document.body.classList.remove('dragging'));
+addEventListener('drop', (event) => {
+  event.preventDefault();
+  document.body.classList.remove('dragging');
+  const file = event.dataTransfer.files[0];
+  if (file) load(URL.createObjectURL(file), file.name, file.size);
+});
+const source = new URLSearchParams(location.search).get('src');
+if (source) load(source, source.split('/').pop(), 0);
+
+panel.sky.addEventListener('click', () => setAtmosphere(atmosphere === 'day' ? 'night' : 'day'));
+
+function inside(ring, east, north) {
+  let result = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [ax, ay] = ring[i];
+    const [bx, by] = ring[j];
+    if ((ay > north) !== (by > north) && east < ax + ((north - ay) / (by - ay)) * (bx - ax)) result = !result;
+  }
+  return result;
+}
+
+function clearSelection() {
+  if (outline) {
+    scene.remove(outline);
+    outline.geometry.dispose();
+    outline = null;
+  }
+  panel.info.replaceChildren();
+}
+
+function describe(building, height) {
+  clearSelection();
+  const rows = [
+    ['Nature', building.nature || '-'],
+    ['Usage', building.usage || '-'],
+    ['Floors', building.floors ?? '-'],
+    ['Height', building.height != null ? `${building.height.toFixed(1)} m` : '-'],
+  ];
+  for (const [label, value] of rows) {
+    const term = document.createElement('dt');
+    term.textContent = label;
+    const detail = document.createElement('dd');
+    detail.textContent = value;
+    panel.info.append(term, detail);
+  }
+  const points = building.ring.map(([east, north]) => new THREE.Vector3(east, height + 0.3, -north));
+  outline = new THREE.LineLoop(
+    new THREE.BufferGeometry().setFromPoints(points),
+    new THREE.LineBasicMaterial({ color: 0xffd24a, depthTest: false, fog: false }),
+  );
+  outline.renderOrder = 10;
+  scene.add(outline);
+}
+
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+let pressedAt = null;
+renderer.domElement.addEventListener('pointerdown', (event) => { pressedAt = [event.clientX, event.clientY]; });
+renderer.domElement.addEventListener('pointerup', (event) => {
+  if (!model || walker.isLocked || !pressedAt) return;
+  const moved = Math.hypot(event.clientX - pressedAt[0], event.clientY - pressedAt[1]);
+  pressedAt = null;
+  if (moved > 5) return;
+  pointer.set((event.clientX / window.innerWidth) * 2 - 1, -(event.clientY / window.innerHeight) * 2 + 1);
+  raycaster.setFromCamera(pointer, camera);
+  const hit = raycaster.intersectObject(model, true)[0];
+  if (!hit) return clearSelection();
+  const within = hit.point.clone().addScaledVector(raycaster.ray.direction, 0.3);
+  const building = buildings.find((candidate) => inside(candidate.ring, within.x, -within.z));
+  if (building) describe(building, hit.point.y);
+  else clearSelection();
+});
+
+const down = new THREE.Raycaster();
+down.ray.direction.set(0, -1, 0);
+function groundBelow(x, z, from) {
+  down.ray.origin.set(x, from, z);
+  const hit = down.intersectObject(model, true)[0];
+  return hit ? hit.point.y : null;
+}
+
+function toggleWalk() {
+  if (!model) return;
+  if (walker.isLocked) walker.unlock();
+  else walker.lock();
+}
+panel.walk.addEventListener('click', toggleWalk);
+
+let eyeTarget = null;
+walker.addEventListener('lock', () => {
+  orbit.enabled = false;
+  const box = new THREE.Box3().setFromObject(model);
+  const ground = groundBelow(orbit.target.x, orbit.target.z, box.max.y + 10) ?? orbit.target.y;
+  camera.position.set(orbit.target.x, ground + EYE_HEIGHT, orbit.target.z);
+  eyeTarget = camera.position.y;
+});
+walker.addEventListener('unlock', () => {
+  const ahead = new THREE.Vector3();
+  camera.getWorldDirection(ahead);
+  orbit.target.copy(camera.position).addScaledVector(ahead, 20);
+  orbit.enabled = true;
+  orbit.update();
+});
+
+const keys = new Set();
+addEventListener('keydown', (event) => {
+  keys.add(event.code);
+  if (event.code === 'KeyF') toggleWalk();
+});
+addEventListener('keyup', (event) => keys.delete(event.code));
+const held = (...codes) => codes.some((code) => keys.has(code));
+
+addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+const clock = new THREE.Clock();
+let sinceGroundCheck = 0;
+renderer.setAnimationLoop(() => {
+  const elapsed = Math.min(clock.getDelta(), 0.1);
+  if (walker.isLocked) {
+    const step = (held('ShiftLeft', 'ShiftRight') ? 15 : 5) * elapsed;
+    const forward = (held('KeyW', 'ArrowUp') ? 1 : 0) - (held('KeyS', 'ArrowDown') ? 1 : 0);
+    const sideways = (held('KeyD', 'ArrowRight') ? 1 : 0) - (held('KeyA', 'ArrowLeft') ? 1 : 0);
+    if (forward || sideways) {
+      walker.moveForward(forward * step);
+      walker.moveRight(sideways * step);
+      sinceGroundCheck += elapsed;
+    }
+    if (sinceGroundCheck > 0.15) {
+      sinceGroundCheck = 0;
+      const ground = groundBelow(camera.position.x, camera.position.z, camera.position.y + 0.6);
+      if (ground !== null) eyeTarget = ground + EYE_HEIGHT;
+    }
+    if (eyeTarget !== null) camera.position.y += (eyeTarget - camera.position.y) * Math.min(1, elapsed * 10);
+  } else {
+    orbit.update();
+  }
+  sky.position.copy(camera.position);
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>

@@ -3,6 +3,7 @@ use crate::range_reader::RangeReader;
 use crate::relief::Relief;
 use copc_rs::{Bounds, BoundsSelection, CopcReader, LodSelection, Vector};
 use image::RgbImage;
+use rayon::prelude::*;
 use std::error::Error;
 
 pub struct Area {
@@ -57,7 +58,7 @@ pub fn colorize(points: &[LidarPoint], photo: &RgbImage, area: &Area, relief: &R
     let center_x = (area.min_x + area.max_x) / 2.0;
     let center_y = (area.min_y + area.max_y) / 2.0;
     points
-        .iter()
+        .par_iter()
         .map(|point| {
             let [x, y, z] = point.position;
             let (color, normal) = if relief.seen_on_photo(point.position, 0.5) {

@@ -1,5 +1,6 @@
 use crate::grid::Grid;
 use crate::relief::Relief;
+use rayon::prelude::*;
 
 pub struct Tree {
     pub x: f64,
@@ -13,9 +14,10 @@ pub struct Tree {
 pub fn find(relief: &Relief) -> Vec<Tree> {
     let crowns = &relief.crowns;
     let step = crowns.cell_size();
-    let mut candidates: Vec<Tree> = crowns
-        .cell_centers()
-        .filter_map(|(x, y)| {
+    let cells: Vec<(f64, f64)> = crowns.cell_centers().collect();
+    let mut candidates: Vec<Tree> = cells
+        .par_iter()
+        .filter_map(|&(x, y)| {
             let top = crowns.at(x, y);
             let ground = relief.surface.at(x, y);
             let highest_around = (-2..=2)

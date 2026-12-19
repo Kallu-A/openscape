@@ -7,6 +7,7 @@ use crate::roofs::Chimney;
 use crate::scene::{Area, photo_color, sunlight};
 use crate::trees::{self, Tree};
 use image::RgbImage;
+use rayon::prelude::*;
 use std::f64::consts::PI;
 
 pub struct Mesh {
@@ -18,7 +19,16 @@ pub struct Mesh {
     pub painted_colors: Vec<[f32; 3]>,
     pub painted_triangles: Vec<[u32; 3]>,
     pub facades: Vec<FacadeSurface>,
+    pub footprints: Vec<Footprint>,
     pub night: bool,
+}
+
+pub struct Footprint {
+    pub ring: Vec<[f32; 2]>,
+    pub nature: String,
+    pub usage: String,
+    pub floors: Option<f64>,
+    pub height: Option<f64>,
 }
 
 impl Mesh {
@@ -83,7 +93,7 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
         .collect();
 
     let ground_colors = corners
-        .iter()
+        .par_iter()
         .map(|&[x, y, z]| {
             let light = openness(surface, x, y, z);
             let tint = if relief.water.at(x, y).is_nan() { [1.0, 1.0, 1.0] } else { [0.82, 0.92, 1.0] };
@@ -100,6 +110,18 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
         painted_colors: Vec::new(),
         painted_triangles: Vec::new(),
         facades: Vec::new(),
+        footprints: buildings
+            .iter()
+            .map(|building| Footprint {
+                ring: building.rings.first().map_or_else(Vec::new, |ring| {
+                    ring.iter().map(|&[x, y]| [(x - origin[0]) as f32, (y - origin[1]) as f32]).collect()
+                }),
+                nature: building.nature.clone(),
+                usage: building.usage.clone(),
+                floors: building.floors,
+                height: building.height,
+            })
+            .collect(),
         night: false,
     };
     let mut ground_cells = vec![false; (columns - 1) * (surface.rows() - 1)];

@@ -2,6 +2,7 @@ use crate::facades;
 use crate::mesh::Mesh;
 use image::codecs::jpeg::JpegEncoder;
 use image::{ImageFormat, RgbImage, imageops};
+use rayon::prelude::*;
 use std::fs;
 use std::io::{self, Cursor};
 use std::path::Path;
@@ -115,14 +116,30 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
     let unlit = r#""doubleSided":true,"extensions":{"KHR_materials_unlit":{}}"#;
 
     let parts = ground_parts(mesh, photo);
+    let jpegs: Vec<Result<Vec<u8>, image::ImageError>> = parts
+        .par_iter()
+        .map(|part| {
+            let mut jpeg = Vec::new();
+            JpegEncoder::new_with_quality(&mut jpeg, 90).encode_image(&part.photo)?;
+            Ok(jpeg)
+        })
+        .collect();
+    let pngs: Vec<Result<Vec<u8>, image::ImageError>> = mesh
+        .facades
+        .par_iter()
+        .map(|facade| {
+            let mut png = Vec::new();
+            facades::texture(facade.look, mesh.night).write_to(&mut Cursor::new(&mut png), ImageFormat::Png)?;
+            Ok(png)
+        })
+        .collect();
+
     let mut images = Vec::new();
     let mut textures = Vec::new();
     let mut materials = Vec::new();
     let mut surfaces = Vec::new();
-    for part in &parts {
-        let mut jpeg = Vec::new();
-        JpegEncoder::new_with_quality(&mut jpeg, 90).encode_image(&part.photo)?;
-        let view = add_view(&mut bin, &jpeg, None, None);
+    for (part, jpeg) in parts.iter().zip(jpegs) {
+        let view = add_view(&mut bin, &jpeg?, None, None);
         images.push(format!(r#"{{"bufferView":{view},"mimeType":"image/jpeg"}}"#));
         textures.push(format!(r#"{{"source":{},"sampler":0}}"#, images.len() - 1));
         materials.push(format!(
@@ -145,10 +162,8 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
         colors: Some(&mesh.painted_colors),
         material: materials.len() - 1,
     });
-    for facade in &mesh.facades {
-        let mut png = Vec::new();
-        facades::texture(facade.look, mesh.night).write_to(&mut Cursor::new(&mut png), ImageFormat::Png)?;
-        let view = add_view(&mut bin, &png, None, None);
+    for (facade, png) in mesh.facades.iter().zip(pngs) {
+        let view = add_view(&mut bin, &png?, None, None);
         images.push(format!(r#"{{"bufferView":{view},"mimeType":"image/png"}}"#));
         textures.push(format!(r#"{{"source":{},"sampler":1}}"#, images.len() - 1));
         materials.push(format!(
@@ -236,8 +251,18 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
         bin.push(0);
     }
 
+    let extras = serde_json::json!({
+        "night": mesh.night,
+        "buildings": mesh.footprints.iter().map(|footprint| serde_json::json!({
+            "ring": footprint.ring.iter().map(|[east, north]| [(east * 100.0).round() / 100.0, (north * 100.0).round() / 100.0]).collect::<Vec<_>>(),
+            "nature": footprint.nature,
+            "usage": footprint.usage,
+            "floors": footprint.floors,
+            "height": footprint.height,
+        })).collect::<Vec<_>>(),
+    });
     let json = format!(
-        r#"{{"asset":{{"version":"2.0","generator":"lidar-scene","copyright":"IGN LiDAR HD, BD ORTHO and BD TOPO, Licence Ouverte 2.0"}},"extensionsUsed":["KHR_materials_unlit","KHR_mesh_quantization"],"extensionsRequired":["KHR_mesh_quantization"],"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":"scene","scale":[{scale},{scale},{scale}]}}],"meshes":[{{"primitives":[{}]}}],"materials":[{}],"textures":[{}],"images":[{}],"samplers":[{{"magFilter":9729,"minFilter":9987,"wrapS":33071,"wrapT":33071}},{{"magFilter":9729,"minFilter":9987,"wrapS":10497,"wrapT":10497}}],"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
+        r#"{{"asset":{{"version":"2.0","generator":"lidar-scene","copyright":"IGN LiDAR HD, BD ORTHO and BD TOPO, Licence Ouverte 2.0"}},"extensionsUsed":["KHR_materials_unlit","KHR_mesh_quantization"],"extensionsRequired":["KHR_mesh_quantization"],"scene":0,"scenes":[{{"nodes":[0],"extras":{extras}}}],"nodes":[{{"mesh":0,"name":"scene","scale":[{scale},{scale},{scale}]}}],"meshes":[{{"primitives":[{}]}}],"materials":[{}],"textures":[{}],"images":[{}],"samplers":[{{"magFilter":9729,"minFilter":9987,"wrapS":33071,"wrapT":33071}},{{"magFilter":9729,"minFilter":9987,"wrapS":10497,"wrapT":10497}}],"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
         primitives.join(","),
         materials.join(","),
         textures.join(","),
@@ -269,7 +294,7 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
 mod tests {
     use super::*;
     use crate::facades::{Look, Material, Openings};
-    use crate::mesh::FacadeSurface;
+    use crate::mesh::{FacadeSurface, Footprint};
 
     fn square_on(photo_side: u32) -> (Mesh, RgbImage) {
         let mesh = Mesh {
@@ -287,6 +312,13 @@ mod tests {
                 colors: vec![[0.8, 0.5, 0.4]; 3],
                 triangles: vec![[0, 1, 2]],
             }],
+            footprints: vec![Footprint {
+                ring: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 0.0]],
+                nature: "Indifférenciée".to_string(),
+                usage: "Résidentiel".to_string(),
+                floors: Some(5.0),
+                height: Some(16.0),
+            }],
             night: false,
         };
         (mesh, RgbImage::new(photo_side, photo_side))
@@ -301,6 +333,20 @@ mod tests {
         assert_eq!(&glb[0..4], b"glTF");
         assert_eq!(u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize, glb.len());
         assert_eq!(glb.len() % 4, 0);
+    }
+
+    #[test]
+    fn the_scene_tells_the_viewer_whether_it_is_night_and_what_each_building_is() {
+        let (mesh, photo) = square_on(4);
+
+        let glb = glb_bytes(&mesh, &photo).unwrap();
+
+        let json_length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let json: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_length]).unwrap();
+        let extras = &json["scenes"][0]["extras"];
+        assert_eq!(extras["night"], false);
+        assert_eq!(extras["buildings"][0]["usage"], "Résidentiel");
+        assert_eq!(extras["buildings"][0]["ring"][1][0], 10.0);
     }
 
     #[test]

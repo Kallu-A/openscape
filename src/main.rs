@@ -12,8 +12,9 @@ mod scene;
 mod trees;
 
 use clap::Parser;
+use rayon::prelude::*;
 use relief::Relief;
-use scene::Area;
+use scene::{Area, LidarPoint};
 use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
@@ -45,10 +46,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     if tiles.is_empty() {
         return Err("LiDAR HD does not cover this place yet".into());
     }
-    let mut points = Vec::new();
     for url in &tiles {
         println!("reading {url}");
-        points.extend(scene::read_points(url, &area)?);
+    }
+    let read: Vec<Result<Vec<LidarPoint>, String>> = tiles
+        .par_iter()
+        .map(|url| scene::read_points(url, &area).map_err(|error| format!("{url}: {error}")))
+        .collect();
+    let mut points = Vec::new();
+    for tile in read {
+        points.extend(tile?);
     }
     if points.is_empty() {
         return Err("no LiDAR point in this area".into());

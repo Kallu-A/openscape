@@ -1,5 +1,6 @@
 use crate::scene::Area;
 use image::{ImageFormat, RgbImage, imageops};
+use rayon::prelude::*;
 use serde_json::Value;
 use std::error::Error;
 use std::thread;
@@ -163,9 +164,10 @@ pub fn aerial_photo(area: &Area) -> Result<RgbImage, Box<dyn Error>> {
     let meters_per_pixel = (area.max_x - area.min_x) / side as f64;
     let tiles = side.div_ceil(4000);
     let tile = side.div_ceil(tiles);
-    let mut photo = RgbImage::new(side, side);
-    for row in 0..tiles {
-        for column in 0..tiles {
+    let pieces: Vec<(u32, u32)> = (0..tiles).flat_map(|row| (0..tiles).map(move |column| (column, row))).collect();
+    let downloaded: Vec<Result<(i64, i64, RgbImage), String>> = pieces
+        .par_iter()
+        .map(|&(column, row)| {
             let (left, top) = (column * tile, row * tile);
             let (width, height) = (tile.min(side - left), tile.min(side - top));
             let bbox = format!(
@@ -176,24 +178,31 @@ pub fn aerial_photo(area: &Area) -> Result<RgbImage, Box<dyn Error>> {
                 area.max_y - top as f64 * meters_per_pixel
             );
             let (width_text, height_text) = (width.to_string(), height.to_string());
-            let mut response = call(|| {
-                ureq::get("https://data.geopf.fr/wms-r")
-                    .query("SERVICE", "WMS")
-                    .query("VERSION", "1.3.0")
-                    .query("REQUEST", "GetMap")
-                    .query("LAYERS", "ORTHOIMAGERY.ORTHOPHOTOS")
-                    .query("STYLES", "")
-                    .query("FORMAT", "image/jpeg")
-                    .query("CRS", "EPSG:2154")
-                    .query("BBOX", &bbox)
-                    .query("WIDTH", &width_text)
-                    .query("HEIGHT", &height_text)
-                    .call()
-            })?;
-            let jpeg = response.body_mut().with_config().limit(u64::MAX).read_to_vec()?;
-            let piece = image::load_from_memory_with_format(&jpeg, ImageFormat::Jpeg)?.to_rgb8();
-            imageops::replace(&mut photo, &piece, left as i64, top as i64);
-        }
+            let download = || -> Result<RgbImage, Box<dyn Error>> {
+                let mut response = call(|| {
+                    ureq::get("https://data.geopf.fr/wms-r")
+                        .query("SERVICE", "WMS")
+                        .query("VERSION", "1.3.0")
+                        .query("REQUEST", "GetMap")
+                        .query("LAYERS", "ORTHOIMAGERY.ORTHOPHOTOS")
+                        .query("STYLES", "")
+                        .query("FORMAT", "image/jpeg")
+                        .query("CRS", "EPSG:2154")
+                        .query("BBOX", &bbox)
+                        .query("WIDTH", &width_text)
+                        .query("HEIGHT", &height_text)
+                        .call()
+                })?;
+                let jpeg = response.body_mut().with_config().limit(u64::MAX).read_to_vec()?;
+                Ok(image::load_from_memory_with_format(&jpeg, ImageFormat::Jpeg)?.to_rgb8())
+            };
+            download().map(|piece| (left as i64, top as i64, piece)).map_err(|error| error.to_string())
+        })
+        .collect();
+    let mut photo = RgbImage::new(side, side);
+    for piece in downloaded {
+        let (left, top, piece) = piece?;
+        imageops::replace(&mut photo, &piece, left, top);
     }
     Ok(photo)
 }

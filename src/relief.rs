@@ -4,6 +4,7 @@ use crate::grid::Grid;
 use crate::roofs::{self, Chimney};
 use crate::scene::{Area, LidarPoint, photo_color};
 use image::{RgbImage, imageops};
+use rayon::prelude::*;
 
 pub struct Relief {
     pub ground: Grid,
@@ -80,7 +81,7 @@ impl Relief {
         }
 
         let facade_samples: Vec<(Option<usize>, [u8; 3])> = points
-            .iter()
+            .par_iter()
             .filter(|point| {
                 let [x, y, z] = point.position;
                 point.class == 6 && z < relief.top.at(x, y) - 1.5 && relief.seen_on_photo(point.position, 0.5)
@@ -102,7 +103,7 @@ impl Relief {
             }
         }
         let canopy: Vec<[u8; 3]> = points
-            .iter()
+            .par_iter()
             .filter(|point| matches!(point.class, 3..=5) && relief.seen_on_photo(point.position, 0.5))
             .map(|point| {
                 let [photo_x, photo_y] = relief.on_photo(point.position);
@@ -219,17 +220,19 @@ fn clear_poles(surface: &mut Grid, buildings: &Grid, area: &Area) {
             .fold(f64::NAN, pick)
     };
     let cells: Vec<(f64, f64)> = surface.cell_centers().collect();
+    let lows: Vec<f64> = cells.par_iter().map(|&(x, y)| around(surface, x, y, f64::min)).collect();
     let mut eroded = Grid::new(area, step);
-    for &(x, y) in &cells {
-        eroded.set(x, y, around(surface, x, y, f64::min));
+    for (&(x, y), low) in cells.iter().zip(lows) {
+        eroded.set(x, y, low);
     }
-    for &(x, y) in &cells {
-        if buildings.at(x, y).is_nan() {
-            let opened = around(&eroded, x, y, f64::max);
-            if opened < surface.at(x, y) {
-                surface.set(x, y, opened);
-            }
-        }
+    let shaved: Vec<(f64, f64, f64)> = cells
+        .par_iter()
+        .filter(|&&(x, y)| buildings.at(x, y).is_nan())
+        .map(|&(x, y)| (x, y, around(&eroded, x, y, f64::max)))
+        .filter(|&(x, y, opened)| opened < surface.at(x, y))
+        .collect();
+    for (x, y, opened) in shaved {
+        surface.set(x, y, opened);
     }
 }
 
@@ -238,33 +241,32 @@ fn cut_to_outlines(surface: &mut Grid, buildings: &Grid) {
     let around = |x: f64, y: f64, reach: i32| {
         (-reach..=reach).flat_map(move |i| (-reach..=reach).map(move |j| (x + i as f64 * step, y + j as f64 * step)))
     };
-    let mut changes = Vec::new();
-    for (x, y) in surface.cell_centers() {
-        let z = surface.at(x, y);
-        let building = buildings.at(x, y);
-        if building.is_nan() {
-            if around(x, y, 2).all(|(nx, ny)| buildings.at(nx, ny).is_nan()) {
-                continue;
+    let cells: Vec<(f64, f64)> = surface.cell_centers().collect();
+    let changes: Vec<(f64, f64, f64)> = cells
+        .par_iter()
+        .filter_map(|&(x, y)| {
+            let z = surface.at(x, y);
+            let building = buildings.at(x, y);
+            if building.is_nan() {
+                if around(x, y, 2).all(|(nx, ny)| buildings.at(nx, ny).is_nan()) {
+                    return None;
+                }
+                let street = around(x, y, 3)
+                    .filter(|&(nx, ny)| buildings.at(nx, ny).is_nan())
+                    .map(|(nx, ny)| surface.at(nx, ny))
+                    .fold(f64::NAN, f64::min);
+                (z > street + 2.5).then_some((x, y, street))
+            } else {
+                let mut roof: Vec<f64> = around(x, y, 3)
+                    .filter(|&(nx, ny)| buildings.at(nx, ny) == building)
+                    .map(|(nx, ny)| surface.at(nx, ny))
+                    .collect();
+                roof.sort_by(f64::total_cmp);
+                let typical = roof[roof.len() / 2];
+                (z < typical - 2.5).then_some((x, y, typical))
             }
-            let street = around(x, y, 3)
-                .filter(|&(nx, ny)| buildings.at(nx, ny).is_nan())
-                .map(|(nx, ny)| surface.at(nx, ny))
-                .fold(f64::NAN, f64::min);
-            if z > street + 2.5 {
-                changes.push((x, y, street));
-            }
-        } else {
-            let mut roof: Vec<f64> = around(x, y, 3)
-                .filter(|&(nx, ny)| buildings.at(nx, ny) == building)
-                .map(|(nx, ny)| surface.at(nx, ny))
-                .collect();
-            roof.sort_by(f64::total_cmp);
-            let typical = roof[roof.len() / 2];
-            if z < typical - 2.5 {
-                changes.push((x, y, typical));
-            }
-        }
-    }
+        })
+        .collect();
     for (x, y, z) in changes {
         surface.set(x, y, z);
     }
@@ -318,16 +320,16 @@ fn estimate_lean(top: &Grid, ground: &Grid, photo: &RgbImage, area: &Area) -> [f
             .sum()
     };
 
+    let leans: Vec<[f64; 2]> = (-40..=40)
+        .flat_map(|east| (-40..=40).map(move |north| [east as f64 * 0.01, north as f64 * 0.01]))
+        .collect();
+    let scores: Vec<f64> = leans.par_iter().map(|&lean| score(lean)).collect();
     let mut best = [0.0, 0.0];
     let mut best_score = score(best);
-    for east in -40..=40 {
-        for north in -40..=40 {
-            let lean = [east as f64 * 0.01, north as f64 * 0.01];
-            let lean_score = score(lean);
-            if lean_score > best_score {
-                best = lean;
-                best_score = lean_score;
-            }
+    for (lean, lean_score) in leans.into_iter().zip(scores) {
+        if lean_score > best_score {
+            best = lean;
+            best_score = lean_score;
         }
     }
     best

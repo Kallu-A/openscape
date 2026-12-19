@@ -1,4 +1,5 @@
 use crate::grid::Grid;
+use rayon::prelude::*;
 use std::collections::{HashMap, VecDeque};
 
 type Plane = [f64; 3];
@@ -21,9 +22,10 @@ pub fn flatten(surface: &mut Grid, buildings: &Grid, count: usize) -> Vec<Chimne
             roofs[building as usize].push([x, y, surface.at(x, y)]);
         }
     }
+    let flattened_roofs: Vec<(Vec<[f64; 3]>, Vec<Chimney>)> =
+        roofs.par_iter().map(|roof| flattened(roof, step)).collect();
     let mut chimneys = Vec::new();
-    for roof in &roofs {
-        let (cells, found) = flattened(roof, step);
+    for (cells, found) in flattened_roofs {
         for [x, y, z] in cells {
             surface.set(x, y, z);
         }
