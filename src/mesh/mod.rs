@@ -1,10 +1,14 @@
 mod ground;
 mod horizon;
 mod props;
+mod rough;
 mod seasons;
+mod streets;
 mod walls;
 
 pub use horizon::horizon;
+pub use rough::rough;
+pub use streets::street_lines;
 
 use crate::building::Building;
 use crate::facades::{Look, Style};
@@ -32,6 +36,7 @@ pub struct Mesh {
     pub lamps: Vec<[f32; 3]>,
     pub lamp_heads: Vec<u32>,
     pub crowns: Vec<Crown>,
+    pub streets: Vec<streets::StreetLine>,
     pub horizon: Option<Horizon>,
     pub origin: [f64; 3],
     pub provenance: Provenance,

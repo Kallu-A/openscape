@@ -415,6 +415,11 @@ fn scene_extras(mesh: &Mesh) -> Value {
             "floors": footprint.floors,
             "height": footprint.height,
         })).collect::<Vec<_>>(),
+        "streets": mesh.streets.iter().map(|street| json!({
+            "name": street.name,
+            "width": street.width,
+            "line": street.points.iter().map(|&point| point.map(centimeters)).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
     })
 }
 

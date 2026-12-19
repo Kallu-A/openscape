@@ -1,4 +1,4 @@
-use super::{Country, Place, Vegetation};
+use super::{Country, Place, Street, Vegetation};
 use crate::building::{Building, Kind};
 use crate::geometry::Ring;
 use crate::grid::Grid;
@@ -8,6 +8,7 @@ use image::{Rgb, RgbImage};
 pub struct Testland;
 
 pub const CENTER: [f64; 2] = [1000.0, 2000.0];
+pub const STREET: &str = "Rue de l'Essai";
 const SPACING: f64 = 0.5;
 const TREE: [f64; 2] = [1020.0, 1980.0];
 const POND: ([f64; 2], [f64; 2]) = ([1035.0, 1950.0], [1055.0, 1962.0]);
@@ -178,5 +179,18 @@ impl Country for Testland {
 
     fn vegetation(&self, _area: &Area) -> crate::Result<Vec<Vegetation>> {
         Ok(Vec::new())
+    }
+
+    fn streets(&self, area: &Area) -> crate::Result<Vec<Street>> {
+        let (west, east) = ([940.0, 2007.0], [1060.0, 2007.0]);
+        Ok(if overlaps(west, east, area) {
+            vec![Street {
+                name: STREET.to_string(),
+                line: vec![west, [1000.0, 2007.0], east],
+                width: Some(8.0),
+            }]
+        } else {
+            Vec::new()
+        })
     }
 }

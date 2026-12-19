@@ -26,6 +26,12 @@ pub struct Vegetation {
     pub rings: Vec<Ring>,
 }
 
+pub struct Street {
+    pub name: String,
+    pub line: Vec<[f64; 2]>,
+    pub width: Option<f64>,
+}
+
 pub trait Country: Sync {
     fn code(&self) -> &'static str;
     fn coordinates(&self) -> &'static str;
@@ -37,6 +43,7 @@ pub trait Country: Sync {
     fn buildings(&self, area: &Area) -> crate::Result<Vec<Building>>;
     fn water(&self, area: &Area) -> crate::Result<Vec<Vec<Ring>>>;
     fn vegetation(&self, area: &Area) -> crate::Result<Vec<Vegetation>>;
+    fn streets(&self, area: &Area) -> crate::Result<Vec<Street>>;
 }
 
 pub fn named(name: &str) -> crate::Result<Box<dyn Country>> {

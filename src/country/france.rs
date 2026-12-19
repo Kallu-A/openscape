@@ -1,8 +1,8 @@
-use super::{Country, Cover, Place, Vegetation};
+use super::{Country, Cover, Place, Street, Vegetation};
 use crate::building::{Building, Kind, Material};
 use crate::geometry::Ring;
 use crate::grid::Grid;
-use crate::http::call;
+use crate::http::get;
 use crate::scene::{self, Area, LidarPoint};
 use image::{ImageFormat, RgbImage, imageops};
 use rayon::prelude::*;
@@ -32,13 +32,7 @@ impl Country for France {
     }
 
     fn locate(&self, address: &str) -> crate::Result<Place> {
-        let mut response = call(|| {
-            ureq::get(GEOCODER)
-                .query("q", address)
-                .query("limit", "1")
-                .call()
-        })?;
-        let body: Value = serde_json::from_str(&response.body_mut().read_to_string()?)?;
+        let body: Value = serde_json::from_slice(&get(GEOCODER, &[("q", address), ("limit", "1")])?)?;
         place_from(&body, address)
     }
 
@@ -157,6 +151,17 @@ impl Country for France {
         })
         .collect())
     }
+
+    fn streets(&self, area: &Area) -> crate::Result<Vec<Street>> {
+        let properties = "geometrie,nom_voie_ban_gauche,nom_voie_ban_droite,nom_collaboratif_gauche,\
+                          largeur_de_chaussee,position_par_rapport_au_sol";
+        Ok(
+            features("BDTOPO_V3:troncon_de_route", properties, Some(5000), area)?
+                .iter()
+                .filter_map(street_from)
+                .collect(),
+        )
+    }
 }
 
 fn place_from(body: &Value, address: &str) -> crate::Result<Place> {
@@ -193,6 +198,29 @@ fn building_from(feature: &Value) -> Building {
         nature,
         usage,
     }
+}
+
+fn street_from(feature: &Value) -> Option<Street> {
+    let properties = &feature["properties"];
+    let underground = properties["position_par_rapport_au_sol"]
+        .as_str()
+        .is_some_and(|position| position.starts_with('-'));
+    if underground {
+        return None;
+    }
+    let name = ["nom_voie_ban_gauche", "nom_voie_ban_droite", "nom_collaboratif_gauche"]
+        .iter()
+        .find_map(|field| properties[*field].as_str().filter(|name| !name.is_empty()))?;
+    let line: Vec<[f64; 2]> = feature["geometry"]["coordinates"]
+        .as_array()?
+        .iter()
+        .filter_map(|point| Some([point[0].as_f64()?, point[1].as_f64()?]))
+        .collect();
+    (line.len() >= 2).then(|| Street {
+        name: name.to_string(),
+        line,
+        width: properties["largeur_de_chaussee"].as_f64(),
+    })
 }
 
 fn heights_from(bytes: &[u8]) -> Vec<f32> {
@@ -257,28 +285,20 @@ fn features(
         area.min_x, area.min_y, area.max_x, area.max_y
     );
     let count = count.map(|count| count.to_string());
-    let mut response = call(|| {
-        let request = ureq::get(WFS)
-            .query("SERVICE", "WFS")
-            .query("VERSION", "2.0.0")
-            .query("REQUEST", "GetFeature")
-            .query("TYPENAMES", layer)
-            .query("OUTPUTFORMAT", "application/json")
-            .query("SRSNAME", LAMBERT_93)
-            .query("BBOX", &bbox)
-            .query("PROPERTYNAME", properties);
-        match &count {
-            Some(count) => request.query("COUNT", count),
-            None => request,
-        }
-        .call()
-    })?;
-    let text = response
-        .body_mut()
-        .with_config()
-        .limit(u64::MAX)
-        .read_to_string()?;
-    let mut body: Value = serde_json::from_str(&text)?;
+    let mut query = vec![
+        ("SERVICE", "WFS"),
+        ("VERSION", "2.0.0"),
+        ("REQUEST", "GetFeature"),
+        ("TYPENAMES", layer),
+        ("OUTPUTFORMAT", "application/json"),
+        ("SRSNAME", LAMBERT_93),
+        ("BBOX", bbox.as_str()),
+        ("PROPERTYNAME", properties),
+    ];
+    if let Some(count) = &count {
+        query.push(("COUNT", count.as_str()));
+    }
+    let mut body: Value = serde_json::from_slice(&get(WFS, &query)?)?;
     match body["features"].take() {
         Value::Array(features) => Ok(features),
         _ => Err(format!("unexpected answer from the {layer} layer").into()),
@@ -323,25 +343,21 @@ fn pieces(columns: u32, rows: u32) -> Vec<Piece> {
 fn get_map(layer: &str, format: &str, bounds: [f64; 4], piece: Piece) -> crate::Result<Vec<u8>> {
     let bbox = bounds.map(|value| value.to_string()).join(",");
     let (width, height) = (piece.width.to_string(), piece.height.to_string());
-    let mut response = call(|| {
-        ureq::get(WMS)
-            .query("SERVICE", "WMS")
-            .query("VERSION", "1.3.0")
-            .query("REQUEST", "GetMap")
-            .query("LAYERS", layer)
-            .query("STYLES", "")
-            .query("FORMAT", format)
-            .query("CRS", LAMBERT_93)
-            .query("BBOX", &bbox)
-            .query("WIDTH", &width)
-            .query("HEIGHT", &height)
-            .call()
-    })?;
-    Ok(response
-        .body_mut()
-        .with_config()
-        .limit(u64::MAX)
-        .read_to_vec()?)
+    get(
+        WMS,
+        &[
+            ("SERVICE", "WMS"),
+            ("VERSION", "1.3.0"),
+            ("REQUEST", "GetMap"),
+            ("LAYERS", layer),
+            ("STYLES", ""),
+            ("FORMAT", format),
+            ("CRS", LAMBERT_93),
+            ("BBOX", bbox.as_str()),
+            ("WIDTH", width.as_str()),
+            ("HEIGHT", height.as_str()),
+        ],
+    )
 }
 
 fn text(value: &Value) -> String {
@@ -465,6 +481,42 @@ mod tests {
         assert_eq!(buildings[0].material, Some(Material::Stone));
         assert_eq!(buildings[2].material, None);
         assert_eq!(buildings[2].usage, "Commercial et services");
+    }
+
+    #[test]
+    fn a_bd_topo_road_answer_keeps_the_named_streets_with_their_line_and_width() {
+        let body: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/ign/bd_topo_roads.json"
+        ))
+        .unwrap();
+
+        let streets: Vec<Street> = body["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(street_from)
+            .collect();
+
+        let names: Vec<&str> = streets.iter().map(|street| street.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Rue Emile Zola", "Place Bellecour", "Rue Emile Zola"]
+        );
+        assert_eq!(streets[1].width, Some(7.0));
+        assert!(streets.iter().all(|street| street.line.len() >= 2));
+    }
+
+    #[test]
+    fn a_street_in_a_tunnel_gets_no_name_on_the_ground() {
+        let tunnel = serde_json::json!({
+            "geometry": { "type": "LineString", "coordinates": [[0.0, 0.0], [10.0, 0.0]] },
+            "properties": {
+                "nom_voie_ban_gauche": "Tunnel de la Croix-Rousse",
+                "position_par_rapport_au_sol": "-1",
+            },
+        });
+
+        assert!(street_from(&tunnel).is_none());
     }
 
     #[test]

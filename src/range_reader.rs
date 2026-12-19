@@ -1,3 +1,4 @@
+use crate::cache;
 use crate::http::call;
 use std::io::{self, Read, Seek, SeekFrom};
 
@@ -30,27 +31,31 @@ impl RangeReader {
     fn fetch(&mut self, wanted: usize) -> io::Result<()> {
         let end = (self.position + wanted.max(1 << 20) as u64).min(self.length);
         let range = format!("bytes={}-{}", self.position, end - 1);
-        let mut response = call(|| ureq::get(&self.url).header("Range", &range).call())
-            .map_err(io::Error::other)?;
-        let answered_from = response
-            .headers()
-            .get("content-range")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("bytes "))
-            .and_then(|value| value.split('-').next())
-            .and_then(|value| value.parse::<u64>().ok());
-        if answered_from != Some(self.position) {
-            return Err(io::Error::other(format!(
-                "the LiDAR tile server did not answer the byte range {range} (status {})",
-                response.status()
-            )));
-        }
-        self.chunk = response
-            .body_mut()
-            .with_config()
-            .limit(u64::MAX)
-            .read_to_vec()
-            .map_err(io::Error::other)?;
+        let (url, position) = (&self.url, self.position);
+        let key = format!("{url}#{}#{range}", self.length);
+        self.chunk = cache::remembered(&key, || {
+            let mut response = call(|| ureq::get(url).header("Range", &range).call())?;
+            let answered_from = response
+                .headers()
+                .get("content-range")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.strip_prefix("bytes "))
+                .and_then(|value| value.split('-').next())
+                .and_then(|value| value.parse::<u64>().ok());
+            if answered_from != Some(position) {
+                return Err(format!(
+                    "the LiDAR tile server did not answer the byte range {range} (status {})",
+                    response.status()
+                )
+                .into());
+            }
+            Ok(response
+                .body_mut()
+                .with_config()
+                .limit(u64::MAX)
+                .read_to_vec()?)
+        })
+        .map_err(io::Error::other)?;
         self.chunk_start = self.position;
         Ok(())
     }

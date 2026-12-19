@@ -40,6 +40,9 @@
   <button id="landscape" disabled class="active">Landscape</button>
   <button id="haze" disabled>Haze</button>
   <button id="edge" disabled class="active">Detail edge</button>
+  <button id="streets" disabled class="active">Street names</button>
+  <button id="link" disabled>Copy link</button>
+  <button id="shot" disabled>Screenshot</button>
   <p id="status">Drop a GLB made by openscape, or a tiles folder with its scene.json, anywhere.</p>
   <p id="help" hidden>Drag to turn, scroll to zoom, right-drag to pan, click a building for its details.
     Walk: W A S D or arrows, Shift to run, the mouse to look around, Esc to stop.
@@ -72,6 +75,7 @@ const EYE_HEIGHT = 1.7;
 const WALK_FIELD_OF_VIEW = 70;
 const ORBIT_FIELD_OF_VIEW = 55;
 const PARALLEL_TILES = 3;
+const DETAIL_REACH = 700;
 const ATMOSPHERES = {
   day: { top: '#5b8fd1', horizon: '#dce6ef', fog: '#cfdbe6' },
   winter: { top: '#8fa6bf', horizon: '#e8edf2', fog: '#dde4ec' },
@@ -79,7 +83,7 @@ const ATMOSPHERES = {
 };
 
 const panel = Object.fromEntries(
-  ['file', 'folder', 'address', 'go', 'search', 'sky', 'walk', 'measure', 'landscape', 'haze', 'edge', 'status', 'help', 'info'].map((id) => [id, document.getElementById(id)]),
+  ['file', 'folder', 'address', 'go', 'search', 'sky', 'walk', 'measure', 'landscape', 'haze', 'edge', 'streets', 'link', 'shot', 'status', 'help', 'info'].map((id) => [id, document.getElementById(id)]),
 );
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -127,12 +131,15 @@ scene.add(sky);
 
 const world = new THREE.Group();
 scene.add(world);
+const streetLabels = new THREE.Group();
+scene.add(streetLabels);
 let buildings = [];
 let info = { origin: null, country: null, night: false, winter: false };
 let hasHorizon = false;
 let haze = false;
 let edgeShown = true;
 let landscapeShown = true;
+let streetsShown = true;
 const LANDSCAPE_TINT = new THREE.Color(0.78, 0.84, 0.95);
 let framed = false;
 let triangles = 0;
@@ -156,13 +163,21 @@ function daylight() {
   return info.winter ? 'winter' : 'day';
 }
 
+let openings = 0;
 function reset() {
+  openings += 1;
   for (const child of [...world.children]) {
     world.remove(child);
     child.traverse((object) => {
       object.geometry?.disposeBoundsTree?.();
       object.geometry?.dispose();
     });
+  }
+  for (const label of [...streetLabels.children]) {
+    streetLabels.remove(label);
+    label.geometry.dispose();
+    label.material.map.dispose();
+    label.material.dispose();
   }
   clearSelection();
   clearMeasure();
@@ -264,9 +279,26 @@ function frame(content) {
   const size = Math.max(box.getSize(new THREE.Vector3()).length(), 60);
   orbit.target.copy(center);
   camera.position.copy(center).add(new THREE.Vector3(size * 0.35, size * 0.3, size * 0.35));
+  if (sharedView) {
+    camera.position.fromArray(sharedView, 0);
+    orbit.target.fromArray(sharedView, 3);
+    sharedView = null;
+  }
   orbit.update();
   framed = true;
 }
+
+let sharedView = (() => {
+  const values = new URLSearchParams(location.hash.slice(1)).get('view')?.split(',').map(Number);
+  return values?.length === 6 && values.every(Number.isFinite) ? values : null;
+})();
+
+function viewLink() {
+  const view = [...camera.position.toArray(), ...orbit.target.toArray()].map((value) => value.toFixed(1)).join(',');
+  return `${location.origin}${location.pathname}${location.search}#view=${view}`;
+}
+
+orbit.addEventListener('end', () => history.replaceState(null, '', viewLink()));
 
 function showStatus() {
   const tiles = totalTiles ? `, ${loadedTiles}/${totalTiles} tiles` : '';
@@ -275,7 +307,7 @@ function showStatus() {
 }
 
 function enableControls() {
-  for (const control of [panel.sky, panel.walk, panel.measure, panel.landscape, panel.haze, panel.edge, panel.address, panel.go]) control.disabled = false;
+  for (const control of [panel.sky, panel.walk, panel.measure, panel.landscape, panel.haze, panel.edge, panel.streets, panel.link, panel.shot, panel.address, panel.go]) control.disabled = false;
   panel.help.hidden = false;
 }
 
@@ -284,12 +316,12 @@ function loadGltf(url) {
   return new Promise((resolve, reject) => loader.load(url, resolve, undefined, reject));
 }
 
-function add(gltf, { landscape = false } = {}) {
+function add(gltf, { landscape = false, rough = false } = {}) {
   const content = gltf.scene;
   content.traverse((object) => {
     if (!object.isMesh) return;
     object.geometry.computeBoundsTree();
-    triangles += (object.geometry.index?.count ?? object.geometry.attributes.position.count) / 3;
+    if (!rough) triangles += (object.geometry.index?.count ?? object.geometry.attributes.position.count) / 3;
     if (isLandscape(object)) {
       object.material.color.multiply(LANDSCAPE_TINT);
       object.visible = landscapeShown;
@@ -309,7 +341,8 @@ function add(gltf, { landscape = false } = {}) {
     });
   }
   if (landscape) hasHorizon = true;
-  else if (!framed) frame(content);
+  else if (!framed && !rough) frame(content);
+  addStreetLabels(content.userData.streets ?? []);
   fitFog();
   drawEdge();
   showStatus();
@@ -351,16 +384,43 @@ async function openTiles(manifest, locate, name) {
     const middle = waiting.reduce((sum, tile) => sum.add(centerOf(tile)), new THREE.Vector3()).divideScalar(waiting.length);
     orbit.target.copy(middle);
   }
+  const roughs = new Map();
+  await Promise.all(
+    waiting.filter((tile) => tile.rough).map(async (tile) => {
+      try {
+        const gltf = await loadGltf(locate(tile.rough));
+        roughs.set(tile.file, gltf.scene);
+        add(gltf, { rough: true });
+      } catch (error) {
+        console.warn(`rough tile ${tile.rough}`, error);
+      }
+    }),
+  );
+  const opening = openings;
+  const focus = () => new THREE.Vector3(orbit.target.x, 0, orbit.target.z);
   const next = () => {
-    if (!waiting.length) return null;
-    const focus = new THREE.Vector3(orbit.target.x, 0, orbit.target.z);
-    waiting.sort((a, b) => centerOf(a).distanceTo(focus) - centerOf(b).distanceTo(focus));
-    return waiting.shift();
+    waiting.sort((a, b) => centerOf(a).distanceTo(focus()) - centerOf(b).distanceTo(focus()));
+    return waiting.length && centerOf(waiting[0]).distanceTo(focus()) < DETAIL_REACH ? waiting.shift() : null;
   };
   const worker = async () => {
-    for (let tile = next(); tile; tile = next()) {
+    while (waiting.length && opening === openings) {
+      const tile = next();
+      if (!tile) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        continue;
+      }
       try {
-        add(await loadGltf(locate(tile.file)));
+        const gltf = await loadGltf(locate(tile.file));
+        if (opening !== openings) return;
+        add(gltf);
+        const rough = roughs.get(tile.file);
+        if (rough) {
+          world.remove(rough);
+          rough.traverse((object) => {
+            object.geometry?.disposeBoundsTree?.();
+            object.geometry?.dispose();
+          });
+        }
       } catch (error) {
         console.warn(`tile ${tile.file}`, error);
       }
@@ -434,11 +494,94 @@ panel.landscape.addEventListener('click', () => {
   });
   drawEdge();
 });
+panel.link.addEventListener('click', async () => {
+  const link = viewLink();
+  history.replaceState(null, '', link);
+  try {
+    await navigator.clipboard.writeText(link);
+    panel.status.textContent = location.search
+      ? 'Link to this view copied.'
+      : 'Link to this view copied; it opens the scene too when the viewer is served with ?src=.';
+  } catch {
+    panel.status.textContent = `Copy this link: ${link}`;
+  }
+});
+panel.shot.addEventListener('click', () => {
+  renderer.render(scene, camera);
+  renderer.domElement.toBlob((blob) => {
+    const download = document.createElement('a');
+    download.href = URL.createObjectURL(blob);
+    download.download = `${fileName.replace(/\.(glb|tiles)$/, '') || 'openscape'}.png`;
+    download.click();
+    setTimeout(() => URL.revokeObjectURL(download.href), 1000);
+  }, 'image/png');
+});
+panel.streets.addEventListener('click', () => {
+  streetsShown = !streetsShown;
+  panel.streets.classList.toggle('active', streetsShown);
+  streetLabels.visible = streetsShown;
+});
 panel.edge.addEventListener('click', () => {
   edgeShown = !edgeShown;
   panel.edge.classList.toggle('active', edgeShown);
   drawEdge();
 });
+
+function labelTexture(text) {
+  const canvas = document.createElement('canvas');
+  const context = canvas.getContext('2d');
+  const font = '600 64px system-ui, sans-serif';
+  context.font = font;
+  canvas.width = Math.ceil(context.measureText(text).width) + 40;
+  canvas.height = 96;
+  context.font = font;
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.lineJoin = 'round';
+  context.lineWidth = 12;
+  context.strokeStyle = 'rgba(16, 20, 28, 0.85)';
+  context.strokeText(text, canvas.width / 2, 50);
+  context.fillStyle = '#ffffff';
+  context.fillText(text, canvas.width / 2, 50);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  return { texture, aspect: canvas.width / canvas.height };
+}
+
+function addStreetLabels(streets) {
+  const longest = new Map();
+  for (const street of streets) {
+    for (let index = 1; index < street.line.length; index++) {
+      const [from, to] = [street.line[index - 1], street.line[index]];
+      const length = Math.hypot(to[0] - from[0], to[1] - from[1]);
+      if (length > (longest.get(street.name)?.length ?? 0)) {
+        longest.set(street.name, { from, to, length, width: street.width });
+      }
+    }
+  }
+  for (const [name, { from, to, length, width }] of longest) {
+    const { texture, aspect } = labelTexture(name);
+    const height = Math.min(Math.max(width * 0.55, 1.6), 5, (length * 0.9) / aspect);
+    if (height < 0.8) {
+      texture.dispose();
+      continue;
+    }
+    const label = new THREE.Mesh(
+      new THREE.PlaneGeometry(height * aspect, height),
+      new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 }),
+    );
+    let angle = Math.atan2(to[1] - from[1], to[0] - from[0]);
+    if (angle > Math.PI / 2) angle -= Math.PI;
+    if (angle <= -Math.PI / 2) angle += Math.PI;
+    const [east, north, up] = [0, 1, 2].map((k) => (from[k] + to[k]) / 2);
+    const ground = groundBelow(east, -north, up + 3) ?? up;
+    label.position.set(east, ground + 0.15, -north);
+    label.rotation.set(-Math.PI / 2, angle, 0, 'YXZ');
+    label.renderOrder = 2;
+    streetLabels.add(label);
+  }
+}
 
 function inside(ring, east, north) {
   let result = false;
