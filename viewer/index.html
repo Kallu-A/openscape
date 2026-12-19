@@ -37,6 +37,8 @@
   <button id="sky" disabled>Night sky</button>
   <button id="walk" disabled>Walk (F)</button>
   <button id="measure" disabled>Measure (M)</button>
+  <button id="haze" disabled>Haze</button>
+  <button id="edge" disabled class="active">Detail edge</button>
   <p id="status">Drop a GLB made by lidar-scene, or a tiles folder with its scene.json, anywhere.</p>
   <p id="help" hidden>Drag to turn, scroll to zoom, right-drag to pan, click a building for its details.
     Walk: W A S D or arrows, Shift to run, the mouse to look around, Esc to stop.
@@ -76,7 +78,7 @@ const ATMOSPHERES = {
 };
 
 const panel = Object.fromEntries(
-  ['file', 'folder', 'address', 'go', 'search', 'sky', 'walk', 'measure', 'status', 'help', 'info'].map((id) => [id, document.getElementById(id)]),
+  ['file', 'folder', 'address', 'go', 'search', 'sky', 'walk', 'measure', 'haze', 'edge', 'status', 'help', 'info'].map((id) => [id, document.getElementById(id)]),
 );
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -85,7 +87,7 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0xcfdbe6, 300, 1500);
+scene.fog = new THREE.Fog(0xcfdbe6, 1e8, 2e8);
 const camera = new THREE.PerspectiveCamera(ORBIT_FIELD_OF_VIEW, window.innerWidth / window.innerHeight, 0.3, 30000);
 camera.position.set(150, 120, 150);
 
@@ -127,6 +129,9 @@ scene.add(world);
 let buildings = [];
 let info = { origin: null, night: false, winter: false };
 let hasHorizon = false;
+let haze = false;
+let edgeShown = true;
+const LANDSCAPE_TINT = new THREE.Color(0.78, 0.84, 0.95);
 let framed = false;
 let triangles = 0;
 let loadedTiles = 0;
@@ -159,6 +164,8 @@ function reset() {
   }
   clearSelection();
   clearMeasure();
+  hasHorizon = false;
+  drawEdge();
   buildings = [];
   info = { origin: null, night: false, winter: false };
   hasHorizon = false;
@@ -178,20 +185,78 @@ function takeInfo(source) {
 }
 
 function fitFog() {
+  if (!haze) {
+    scene.fog.near = 1e8;
+    scene.fog.far = 2e8;
+    return;
+  }
   const box = new THREE.Box3().setFromObject(world);
   const size = box.getSize(new THREE.Vector3());
   if (hasHorizon) {
     scene.fog.far = Math.max(size.x, size.z) * 0.5;
-    scene.fog.near = scene.fog.far * 0.25;
+    scene.fog.near = scene.fog.far * 0.8;
   } else {
     const diagonal = size.length();
-    scene.fog.near = diagonal * 0.5;
-    scene.fog.far = diagonal * 2.5;
+    scene.fog.near = diagonal * 1.5;
+    scene.fog.far = diagonal * 4;
   }
 }
 
+function isLandscape(object) {
+  return object.isMesh && object.material?.name === 'horizon';
+}
+
+function detailedBox() {
+  const box = new THREE.Box3();
+  world.traverse((object) => {
+    if (object.isMesh && !isLandscape(object)) box.expandByObject(object);
+  });
+  return box;
+}
+
+let edge = null;
+function drawEdge() {
+  if (edge) {
+    scene.remove(edge);
+    edge.geometry.dispose();
+    edge = null;
+  }
+  if (!edgeShown || !hasHorizon) return;
+  const box = detailedBox();
+  if (box.isEmpty()) return;
+  const inset = 0.5;
+  const corners = [
+    [box.min.x + inset, box.min.z + inset],
+    [box.max.x - inset, box.min.z + inset],
+    [box.max.x - inset, box.max.z - inset],
+    [box.min.x + inset, box.max.z - inset],
+  ];
+  const points = [];
+  for (let side = 0; side < 4; side++) {
+    const [ax, az] = corners[side];
+    const [bx, bz] = corners[(side + 1) % 4];
+    const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 4));
+    for (let step = 0; step < steps; step++) {
+      const share = step / steps;
+      const [x, z] = [ax + (bx - ax) * share, az + (bz - az) * share];
+      const ground = groundBelow(x, z, box.max.y + 10) ?? box.min.y;
+      points.push(new THREE.Vector3(x, ground + 0.6, z));
+    }
+  }
+  edge = new THREE.LineLoop(
+    new THREE.BufferGeometry().setFromPoints(points),
+    new THREE.LineBasicMaterial({ color: 0x4fd1ff, depthTest: false, fog: false, transparent: true, opacity: 0.85 }),
+  );
+  edge.renderOrder = 9;
+  scene.add(edge);
+}
+
 function frame(content) {
-  const box = new THREE.Box3().setFromObject(content);
+  const box = new THREE.Box3();
+  content.traverse((object) => {
+    if (object.isMesh && !isLandscape(object)) box.expandByObject(object);
+  });
+  if (box.isEmpty()) return;
   const center = box.getCenter(new THREE.Vector3());
   const size = Math.max(box.getSize(new THREE.Vector3()).length(), 60);
   orbit.target.copy(center);
@@ -207,7 +272,7 @@ function showStatus() {
 }
 
 function enableControls() {
-  for (const control of [panel.sky, panel.walk, panel.measure, panel.address, panel.go]) control.disabled = false;
+  for (const control of [panel.sky, panel.walk, panel.measure, panel.haze, panel.edge, panel.address, panel.go]) control.disabled = false;
   panel.help.hidden = false;
 }
 
@@ -222,6 +287,10 @@ function add(gltf, { landscape = false } = {}) {
     if (!object.isMesh) return;
     object.geometry.computeBoundsTree();
     triangles += (object.geometry.index?.count ?? object.geometry.attributes.position.count) / 3;
+    if (isLandscape(object)) {
+      object.material.color.multiply(LANDSCAPE_TINT);
+      hasHorizon = true;
+    }
   });
   world.add(content);
   for (const building of content.userData.buildings ?? []) {
@@ -238,6 +307,7 @@ function add(gltf, { landscape = false } = {}) {
   if (landscape) hasHorizon = true;
   else if (!framed) frame(content);
   fitFog();
+  drawEdge();
   showStatus();
 }
 
@@ -249,9 +319,6 @@ async function openGlb(url, name, bytes) {
   try {
     const gltf = await loadGltf(url);
     takeInfo(gltf.scene.userData);
-    gltf.scene.traverse((object) => {
-      if (object.isMesh && object.material?.name === 'horizon') hasHorizon = true;
-    });
     add(gltf);
     enableControls();
   } catch (error) {
@@ -350,6 +417,16 @@ if (source) {
 }
 
 panel.sky.addEventListener('click', () => setAtmosphere(atmosphere === 'night' ? daylight() : 'night'));
+panel.haze.addEventListener('click', () => {
+  haze = !haze;
+  panel.haze.classList.toggle('active', haze);
+  fitFog();
+});
+panel.edge.addEventListener('click', () => {
+  edgeShown = !edgeShown;
+  panel.edge.classList.toggle('active', edgeShown);
+  drawEdge();
+});
 
 function inside(ring, east, north) {
   let result = false;
@@ -605,9 +682,10 @@ const keys = new Set();
 addEventListener('keydown', (event) => {
   if (event.target === panel.address) return;
   keys.add(event.code);
-  if (event.code === 'KeyF') toggleWalk();
-  if (event.code === 'KeyM' && !walker.isLocked) toggleMeasure();
-  if (event.code === 'Escape' && measuring) toggleMeasure();
+  const letter = event.key.toLowerCase();
+  if (letter === 'f') toggleWalk();
+  if (letter === 'm' && !walker.isLocked) toggleMeasure();
+  if (event.key === 'Escape' && measuring) toggleMeasure();
 });
 addEventListener('keyup', (event) => keys.delete(event.code));
 const held = (...codes) => codes.some((code) => keys.has(code));
