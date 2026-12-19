@@ -1,4 +1,4 @@
-use super::{Country, Place, Street, Vegetation};
+use super::{Country, Place, Railway, Street, Vegetation};
 use crate::building::{Building, Kind};
 use crate::geometry::Ring;
 use crate::grid::Grid;
@@ -9,6 +9,7 @@ pub struct Testland;
 
 pub const CENTER: [f64; 2] = [1000.0, 2000.0];
 pub const STREET: &str = "Rue de l'Essai";
+pub const LATITUDE: f64 = 45.75;
 const SPACING: f64 = 0.5;
 const TREE: [f64; 2] = [1020.0, 1980.0];
 const POND: ([f64; 2], [f64; 2]) = ([1035.0, 1950.0], [1055.0, 1962.0]);
@@ -91,6 +92,8 @@ impl Country for Testland {
             label: "Testland square".to_string(),
             x: CENTER[0],
             y: CENTER[1],
+            latitude: LATITUDE,
+            longitude: 4.85,
         })
     }
 
@@ -188,6 +191,18 @@ impl Country for Testland {
                 name: STREET.to_string(),
                 line: vec![west, [1000.0, 2007.0], east],
                 width: Some(8.0),
+            }]
+        } else {
+            Vec::new()
+        })
+    }
+
+    fn railways(&self, area: &Area) -> crate::Result<Vec<Railway>> {
+        let (south, north) = ([1020.0, 1940.0], [1020.0, 2060.0]);
+        Ok(if overlaps(south, north, area) {
+            vec![Railway {
+                nature: "Tramway".to_string(),
+                line: vec![south, north],
             }]
         } else {
             Vec::new()

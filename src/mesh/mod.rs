@@ -1,14 +1,15 @@
 mod ground;
 mod horizon;
 mod props;
+mod overlays;
+mod roof_covers;
 mod rough;
 mod seasons;
-mod streets;
 mod walls;
 
 pub use horizon::horizon;
 pub use rough::rough;
-pub use streets::street_lines;
+pub use overlays::{rail_lines, street_lines, water_surfaces};
 
 use crate::building::Building;
 use crate::facades::{Look, Style};
@@ -16,6 +17,7 @@ use crate::geometry::bounds;
 use crate::outlines::Outlines;
 use crate::photo::photo_color;
 use crate::relief::{Relief, median};
+use crate::roofing::{self, Roofing};
 use crate::scene::Area;
 use crate::trees;
 use image::RgbImage;
@@ -32,13 +34,18 @@ pub struct Mesh {
     pub painted_colors: Vec<[f32; 3]>,
     pub painted_triangles: Vec<[u32; 3]>,
     pub facades: Vec<FacadeSurface>,
+    pub roofs: Vec<roof_covers::RoofSurface>,
     pub footprints: Vec<Footprint>,
     pub lamps: Vec<[f32; 3]>,
     pub lamp_heads: Vec<u32>,
     pub crowns: Vec<Crown>,
-    pub streets: Vec<streets::StreetLine>,
+    pub streets: Vec<overlays::StreetLine>,
+    pub railways: Vec<overlays::RailLine>,
+    pub waters: Vec<overlays::WaterSurface>,
     pub horizon: Option<Horizon>,
     pub origin: [f64; 3],
+    pub latitude: f64,
+    pub longitude: f64,
     pub provenance: Provenance,
     pub night: bool,
     pub winter: bool,
@@ -60,6 +67,7 @@ pub struct Footprint {
     pub usage: String,
     pub floors: Option<f64>,
     pub height: Option<f64>,
+    pub roof: Option<Roofing>,
 }
 
 pub struct Crown {
@@ -94,6 +102,7 @@ pub fn build(
     area: &Area,
     origin: [f64; 3],
     keep: &Area,
+    roof_textures: bool,
 ) -> Mesh {
     let surface = &relief.surface;
     let columns = surface.columns();
@@ -161,6 +170,7 @@ pub fn build(
         })
         .collect();
 
+    let roofings = roofing::measure(relief, photo, area, buildings.len());
     let mut tops = vec![f64::NEG_INFINITY; buildings.len()];
     for (x, y) in relief.buildings.cell_centers() {
         let building = relief.buildings.at(x, y);
@@ -203,6 +213,7 @@ pub fn build(
                     usage: building.usage.clone(),
                     floors: building.floors,
                     height: building.height,
+                    roof: roofings[index].map(|(roofing, _)| roofing),
                 }
             })
             .collect(),
@@ -232,8 +243,29 @@ pub fn build(
                 (row + 1) * columns + column + 1,
                 (row + 1) * columns + column,
             ];
-            if !walls.add(&mut mesh, quad) {
-                ground_cells[row * (columns - 1) + column] = true;
+            if walls.add(&mut mesh, quad) {
+                continue;
+            }
+            let half = surface.cell_size() / 2.0;
+            let [x, y, _] = corners[quad[0]];
+            let building = relief.buildings.at(x + half, y + half);
+            let covering = (roof_textures && !building.is_nan())
+                .then(|| roofings.get(building as usize).copied().flatten())
+                .flatten();
+            match covering {
+                Some((roofing, tint)) => {
+                    let shades = quad.map(|index| mesh.ground_colors[index]);
+                    roof_covers::add_roof_cell(
+                        &mut mesh,
+                        roofing,
+                        tint,
+                        quad.map(|index| placed[index]),
+                        shades,
+                        surface.cell_size(),
+                        origin,
+                    );
+                }
+                None => ground_cells[row * (columns - 1) + column] = true,
             }
         }
     }
@@ -335,6 +367,7 @@ mod tests {
             &area,
             [0.0, 0.0, relief.lowest],
             &Area::EVERYWHERE,
+            false,
         );
 
         assert!(!walls(&mesh).is_empty());
@@ -397,6 +430,7 @@ mod tests {
             &area,
             [0.0, 0.0, relief.lowest],
             &Area::EVERYWHERE,
+            false,
         );
 
         let heights = |openings: Openings| -> Vec<f32> {
@@ -452,6 +486,7 @@ mod tests {
             &area,
             [0.0, 0.0, relief.lowest],
             &Area::EVERYWHERE,
+            false,
         );
 
         assert!(!walls(&mesh).is_empty());
@@ -518,6 +553,7 @@ mod tests {
             &area,
             [0.0, 0.0, relief.lowest],
             &Area::EVERYWHERE,
+            false,
         );
 
         let heights = |openings: Openings| -> Vec<f32> {
@@ -582,6 +618,7 @@ mod tests {
             &area,
             [0.0, 0.0, relief.lowest],
             &Area::EVERYWHERE,
+            false,
         );
 
         let heights = |openings: Openings| -> Vec<f32> {
@@ -621,6 +658,7 @@ mod tests {
             &area,
             [0.0, 0.0, relief.lowest],
             &Area::EVERYWHERE,
+            false,
         );
 
         let area_drawn: f32 = mesh
@@ -684,6 +722,7 @@ mod tests {
             &area,
             [0.0, 0.0, relief.lowest],
             &Area::EVERYWHERE,
+            false,
         );
 
         assert!(
@@ -736,7 +775,7 @@ mod tests {
         }];
         let relief = Relief::measure(&points, &photo, &buildings, &area);
         let origin = [0.0, 0.0, relief.lowest];
-        let built = |keep: &Area| build(&relief, &photo, &buildings, &area, origin, keep);
+        let built = |keep: &Area| build(&relief, &photo, &buildings, &area, origin, keep, false);
         let ground = |mesh: &Mesh| -> f64 {
             mesh.ground_triangles
                 .iter()
@@ -768,5 +807,65 @@ mod tests {
         );
         assert_eq!(whole.footprints.len(), 1);
         assert_eq!(west.footprints.len() + east.footprints.len(), 1);
+    }
+
+    #[test]
+    fn with_roof_textures_a_flat_roof_leaves_the_photo_for_a_flat_roof_covering() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let outline = vec![vec![
+            [-6.0, -6.0],
+            [6.0, -6.0],
+            [6.0, 6.0],
+            [-6.0, 6.0],
+            [-6.0, -6.0],
+        ]];
+        let mut points = Vec::new();
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                let (z, class) = if x.abs() < 6.0 && y.abs() < 6.0 {
+                    (9.0, 6)
+                } else {
+                    (0.0, 2)
+                };
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
+            }
+        }
+        let photo = RgbImage::from_pixel(160, 160, Rgb([150, 150, 150]));
+        let buildings = [Building {
+            rings: outline,
+            ..Building::default()
+        }];
+        let relief = Relief::measure(&points, &photo, &buildings, &area);
+        let built = |roof_textures: bool| {
+            build(
+                &relief,
+                &photo,
+                &buildings,
+                &area,
+                [0.0, 0.0, relief.lowest],
+                &Area::EVERYWHERE,
+                roof_textures,
+            )
+        };
+
+        let photo_roofs = built(false);
+        let covered = built(true);
+
+        assert!(photo_roofs.roofs.is_empty());
+        assert_eq!(photo_roofs.footprints[0].roof, Some(Roofing::Flat));
+        assert_eq!(covered.roofs.len(), 1);
+        assert_eq!(covered.roofs[0].roofing, Roofing::Flat);
+        assert!(covered.roofs[0].positions.iter().all(|position| position[2] > 8.9));
+        assert!(
+            covered
+                .ground_positions
+                .iter()
+                .all(|position| position[0].abs() > 5.0 || position[1].abs() > 5.0 || position[2] > 8.9)
+        );
     }
 }

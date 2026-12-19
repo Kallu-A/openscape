@@ -18,6 +18,11 @@ pub struct Lamp {
     pub top: f64,
 }
 
+pub struct WaterBody {
+    pub rings: Vec<Ring>,
+    pub level: f64,
+}
+
 pub struct Relief {
     pub ground: Grid,
     pub top: Grid,
@@ -27,6 +32,7 @@ pub struct Relief {
     pub buildings: Grid,
     pub bridges: Grid,
     pub water: Grid,
+    pub waters: Vec<WaterBody>,
     pub chimneys: Vec<Chimney>,
     pub lamps: Vec<Lamp>,
     pub facade: [f64; 3],
@@ -84,6 +90,7 @@ impl Relief {
             buildings: building_cells,
             bridges,
             water: Grid::new(area, FINE_CELL),
+            waters: Vec::new(),
             chimneys,
             lamps,
             facade: [200.0, 188.0, 168.0],
@@ -169,6 +176,10 @@ impl Relief {
                 self.surface.set(x, y, level);
                 self.water.set(x, y, level);
             }
+            self.waters.push(WaterBody {
+                rings: rings.clone(),
+                level,
+            });
         }
     }
 

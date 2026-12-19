@@ -12,6 +12,8 @@ pub struct Place {
     pub label: String,
     pub x: f64,
     pub y: f64,
+    pub latitude: f64,
+    pub longitude: f64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -32,6 +34,11 @@ pub struct Street {
     pub width: Option<f64>,
 }
 
+pub struct Railway {
+    pub nature: String,
+    pub line: Vec<[f64; 2]>,
+}
+
 pub trait Country: Sync {
     fn code(&self) -> &'static str;
     fn coordinates(&self) -> &'static str;
@@ -44,6 +51,7 @@ pub trait Country: Sync {
     fn water(&self, area: &Area) -> crate::Result<Vec<Vec<Ring>>>;
     fn vegetation(&self, area: &Area) -> crate::Result<Vec<Vegetation>>;
     fn streets(&self, area: &Area) -> crate::Result<Vec<Street>>;
+    fn railways(&self, area: &Area) -> crate::Result<Vec<Railway>>;
 }
 
 pub fn named(name: &str) -> crate::Result<Box<dyn Country>> {

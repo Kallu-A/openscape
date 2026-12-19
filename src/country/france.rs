@@ -1,4 +1,4 @@
-use super::{Country, Cover, Place, Street, Vegetation};
+use super::{Country, Cover, Place, Railway, Street, Vegetation};
 use crate::building::{Building, Kind, Material};
 use crate::geometry::Ring;
 use crate::grid::Grid;
@@ -162,10 +162,21 @@ impl Country for France {
                 .collect(),
         )
     }
+
+    fn railways(&self, area: &Area) -> crate::Result<Vec<Railway>> {
+        let properties = "geometrie,nature,position_par_rapport_au_sol";
+        Ok(
+            features("BDTOPO_V3:troncon_de_voie_ferree", properties, Some(2000), area)?
+                .iter()
+                .filter_map(railway_from)
+                .collect(),
+        )
+    }
 }
 
 fn place_from(body: &Value, address: &str) -> crate::Result<Place> {
     let properties = &body["features"][0]["properties"];
+    let degrees = &body["features"][0]["geometry"]["coordinates"];
     let not_found = || format!("no French address matches \"{address}\"");
     Ok(Place {
         label: properties["label"]
@@ -174,6 +185,8 @@ fn place_from(body: &Value, address: &str) -> crate::Result<Place> {
             .to_string(),
         x: properties["x"].as_f64().ok_or_else(not_found)?,
         y: properties["y"].as_f64().ok_or_else(not_found)?,
+        latitude: degrees[1].as_f64().ok_or_else(not_found)?,
+        longitude: degrees[0].as_f64().ok_or_else(not_found)?,
     })
 }
 
@@ -202,25 +215,33 @@ fn building_from(feature: &Value) -> Building {
 
 fn street_from(feature: &Value) -> Option<Street> {
     let properties = &feature["properties"];
-    let underground = properties["position_par_rapport_au_sol"]
-        .as_str()
-        .is_some_and(|position| position.starts_with('-'));
-    if underground {
-        return None;
-    }
     let name = ["nom_voie_ban_gauche", "nom_voie_ban_droite", "nom_collaboratif_gauche"]
         .iter()
         .find_map(|field| properties[*field].as_str().filter(|name| !name.is_empty()))?;
+    Some(Street {
+        name: name.to_string(),
+        line: line_above_ground(feature)?,
+        width: properties["largeur_de_chaussee"].as_f64(),
+    })
+}
+
+fn railway_from(feature: &Value) -> Option<Railway> {
+    Some(Railway {
+        nature: text(&feature["properties"]["nature"]),
+        line: line_above_ground(feature)?,
+    })
+}
+
+fn line_above_ground(feature: &Value) -> Option<Vec<[f64; 2]>> {
+    let underground = feature["properties"]["position_par_rapport_au_sol"]
+        .as_str()
+        .is_some_and(|position| position.starts_with('-'));
     let line: Vec<[f64; 2]> = feature["geometry"]["coordinates"]
         .as_array()?
         .iter()
         .filter_map(|point| Some([point[0].as_f64()?, point[1].as_f64()?]))
         .collect();
-    (line.len() >= 2).then(|| Street {
-        name: name.to_string(),
-        line,
-        width: properties["largeur_de_chaussee"].as_f64(),
-    })
+    (!underground && line.len() >= 2).then_some(line)
 }
 
 fn heights_from(bytes: &[u8]) -> Vec<f32> {
@@ -439,6 +460,7 @@ mod tests {
 
         assert_eq!(place.label, "Place Bellecour 69002 Lyon");
         assert_eq!([place.x, place.y], [842_369.38, 6_519_206.21]);
+        assert_eq!([place.latitude, place.longitude], [45.757_597, 4.831_662]);
     }
 
     #[test]
@@ -504,6 +526,25 @@ mod tests {
         );
         assert_eq!(streets[1].width, Some(7.0));
         assert!(streets.iter().all(|street| street.line.len() >= 2));
+    }
+
+    #[test]
+    fn a_bd_topo_railway_answer_keeps_the_tram_line_with_its_nature() {
+        let body: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/ign/bd_topo_railways.json"
+        ))
+        .unwrap();
+
+        let railways: Vec<Railway> = body["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(railway_from)
+            .collect();
+
+        assert_eq!(railways.len(), 1);
+        assert_eq!(railways[0].nature, "Tramway");
+        assert_eq!(railways[0].line.len(), 44);
     }
 
     #[test]

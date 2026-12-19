@@ -31,7 +31,11 @@ impl Mesh {
             let warm = [1.0, 0.85, 0.6];
             *color = [0, 1, 2].map(|k| dusk[k] + glow * (warm[k] - dusk[k]).max(0.0));
         }
-        for color in &mut self.painted_colors {
+        for color in self
+            .painted_colors
+            .iter_mut()
+            .chain(self.roofs.iter_mut().flat_map(|roof| roof.colors.iter_mut()))
+        {
             *color = color.map(|channel| channel * 0.55);
         }
         for &first in &self.lamp_heads {
@@ -51,6 +55,9 @@ impl Mesh {
     pub fn turn_to_winter(&mut self) {
         self.winter = true;
         let snow = [0.93, 0.95, 0.98];
+        for color in self.roofs.iter_mut().flat_map(|roof| roof.colors.iter_mut()) {
+            *color = [0, 1, 2].map(|k| color[k] + 0.75 * (snow[k] - color[k]));
+        }
         for crown in &self.crowns {
             let range = crown.first as usize..crown.end as usize;
             let heights = self.painted_positions[range.clone()]

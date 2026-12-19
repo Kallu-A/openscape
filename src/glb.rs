@@ -1,4 +1,5 @@
 use crate::facades;
+use crate::roofing;
 use crate::mesh::Mesh;
 use image::codecs::jpeg::JpegEncoder;
 use image::{ImageFormat, RgbImage, imageops};
@@ -406,6 +407,8 @@ fn scene_extras(mesh: &Mesh) -> Value {
         "coordinates": mesh.provenance.coordinates,
         "origin": [mesh.origin[0], mesh.origin[1]],
         "lowest": mesh.origin[2],
+        "latitude": mesh.latitude,
+        "longitude": mesh.longitude,
         "buildings": mesh.footprints.iter().map(|footprint| json!({
             "ring": footprint.ring.iter().map(|&[east, north]| [centimeters(east), centimeters(north)]).collect::<Vec<_>>(),
             "base": centimeters(footprint.base),
@@ -414,11 +417,22 @@ fn scene_extras(mesh: &Mesh) -> Value {
             "usage": footprint.usage,
             "floors": footprint.floors,
             "height": footprint.height,
+            "roof": footprint.roof.map(|roof| roof.name()),
         })).collect::<Vec<_>>(),
         "streets": mesh.streets.iter().map(|street| json!({
             "name": street.name,
             "width": street.width,
             "line": street.points.iter().map(|&point| point.map(centimeters)).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+        "railways": mesh.railways.iter().map(|railway| json!({
+            "nature": railway.nature,
+            "line": railway.points.iter().map(|&point| point.map(centimeters)).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+        "water": mesh.waters.iter().map(|water| json!({
+            "level": centimeters(water.level),
+            "rings": water.rings.iter().map(|ring| {
+                ring.iter().map(|&point| point.map(centimeters)).collect::<Vec<_>>()
+            }).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
     })
 }
@@ -433,6 +447,16 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
         .map(|facade| {
             let mut png = Vec::new();
             facades::texture(facade.look, mesh.night)
+                .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)?;
+            Ok(png)
+        })
+        .collect();
+    let roof_pngs: Vec<Result<Vec<u8>, image::ImageError>> = mesh
+        .roofs
+        .par_iter()
+        .map(|roof| {
+            let mut png = Vec::new();
+            roofing::texture(roof.roofing)
                 .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)?;
             Ok(png)
         })
@@ -481,6 +505,17 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
             triangles: &facade.triangles,
             uvs: Some(&facade.uvs),
             colors: Some(&facade.colors),
+            texture: Some(document.texture(&png?, "image/png", FACADE_SAMPLER)),
+            landscape: false,
+        });
+    }
+    for (roof, png) in mesh.roofs.iter().zip(roof_pngs) {
+        surfaces.push(Surface {
+            name: format!("{} roof", roof.roofing.name()),
+            positions: &roof.positions,
+            triangles: &roof.triangles,
+            uvs: Some(&roof.uvs),
+            colors: Some(&roof.colors),
             texture: Some(document.texture(&png?, "image/png", FACADE_SAMPLER)),
             landscape: false,
         });
@@ -534,6 +569,7 @@ mod tests {
                 usage: "Résidentiel".to_string(),
                 floors: Some(5.0),
                 height: Some(16.0),
+                roof: None,
             }],
             origin: [842_000.0, 6_519_000.0, 160.0],
             ..Mesh::default()

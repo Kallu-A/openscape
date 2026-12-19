@@ -21,6 +21,11 @@
   #info:empty { display: none; }
   #info dt { color: #99a; }
   #info dd { margin: 0; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 6px; }
+  .row[hidden] { display: none; }
+  .row input[type=range] { flex: 1; min-width: 0; }
+  .row input[type=date] { padding: 3px 6px; border: 1px solid #556; border-radius: 5px; background: #1b1e26; color: #eee; font: inherit; color-scheme: dark; }
+  .row span { width: 100%; color: #bbc; font-size: 12px; }
   #drop { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(70, 130, 220, 0.25); font-size: 22px; pointer-events: none; }
   body.dragging #drop { display: flex; }
 </style>
@@ -40,9 +45,22 @@
   <button id="landscape" disabled class="active">Landscape</button>
   <button id="haze" disabled>Haze</button>
   <button id="edge" disabled class="active">Detail edge</button>
-  <button id="streets" disabled class="active">Street names</button>
+  <button id="streets" disabled>Street names</button>
+  <button id="rails" disabled class="active">Rails</button>
+  <button id="water" disabled class="active">Water</button>
+  <button id="flood" disabled>Flood</button>
+  <button id="sun" disabled>Sun</button>
   <button id="link" disabled>Copy link</button>
   <button id="shot" disabled>Screenshot</button>
+  <div id="floodRow" class="row" hidden>
+    <input id="floodLevel" type="range" min="0" max="30" step="0.1" value="2">
+    <span id="floodLabel"></span>
+  </div>
+  <div id="sunRow" class="row" hidden>
+    <input id="sunDate" type="date">
+    <input id="sunHour" type="range" min="4" max="22" step="0.25" value="15">
+    <span id="sunLabel"></span>
+  </div>
   <p id="status">Drop a GLB made by openscape, or a tiles folder with its scene.json, anywhere.</p>
   <p id="help" hidden>Drag to turn, scroll to zoom, right-drag to pan, click a building for its details.
     Walk: W A S D or arrows, Shift to run, the mouse to look around, Esc to stop.
@@ -83,7 +101,7 @@ const ATMOSPHERES = {
 };
 
 const panel = Object.fromEntries(
-  ['file', 'folder', 'address', 'go', 'search', 'sky', 'walk', 'measure', 'landscape', 'haze', 'edge', 'streets', 'link', 'shot', 'status', 'help', 'info'].map((id) => [id, document.getElementById(id)]),
+  ['file', 'folder', 'address', 'go', 'search', 'sky', 'walk', 'measure', 'landscape', 'haze', 'edge', 'streets', 'rails', 'water', 'flood', 'sun', 'floodRow', 'floodLevel', 'floodLabel', 'sunRow', 'sunDate', 'sunHour', 'sunLabel', 'link', 'shot', 'status', 'help', 'info'].map((id) => [id, document.getElementById(id)]),
 );
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -132,14 +150,18 @@ scene.add(sky);
 const world = new THREE.Group();
 scene.add(world);
 const streetLabels = new THREE.Group();
+streetLabels.visible = false;
 scene.add(streetLabels);
 let buildings = [];
-let info = { origin: null, country: null, night: false, winter: false };
+let streets = [];
+let railways = [];
+const EMPTY_INFO = { origin: null, country: null, night: false, winter: false, lowest: null, latitude: null, longitude: null };
+let info = { ...EMPTY_INFO };
 let hasHorizon = false;
 let haze = false;
 let edgeShown = true;
 let landscapeShown = true;
-let streetsShown = true;
+let streetsShown = false;
 const LANDSCAPE_TINT = new THREE.Color(0.78, 0.84, 0.95);
 let framed = false;
 let triangles = 0;
@@ -184,7 +206,16 @@ function reset() {
   hasHorizon = false;
   drawEdge();
   buildings = [];
-  info = { origin: null, country: null, night: false, winter: false };
+  streets = [];
+  railways = [];
+  for (const group of [waterSurfaces, railOverlay]) {
+    for (const child of [...group.children]) {
+      group.remove(child);
+      child.geometry.dispose();
+    }
+  }
+  if (sunOn) panel.sun.click();
+  info = { ...EMPTY_INFO };
   hasHorizon = false;
   framed = false;
   triangles = 0;
@@ -198,6 +229,9 @@ function takeInfo(source) {
     country: source.country || info.country || 'fr',
     night: source.night ?? info.night,
     winter: source.winter ?? info.winter,
+    lowest: source.lowest ?? info.lowest,
+    latitude: source.latitude ?? info.latitude,
+    longitude: source.longitude ?? info.longitude,
   };
   setAtmosphere(info.night ? 'night' : daylight());
 }
@@ -283,6 +317,7 @@ function frame(content) {
     camera.position.fromArray(sharedView, 0);
     orbit.target.fromArray(sharedView, 3);
     sharedView = null;
+    history.replaceState(null, '', `${location.pathname}${location.search}`);
   }
   orbit.update();
   framed = true;
@@ -298,7 +333,6 @@ function viewLink() {
   return `${location.origin}${location.pathname}${location.search}#view=${view}`;
 }
 
-orbit.addEventListener('end', () => history.replaceState(null, '', viewLink()));
 
 function showStatus() {
   const tiles = totalTiles ? `, ${loadedTiles}/${totalTiles} tiles` : '';
@@ -307,7 +341,7 @@ function showStatus() {
 }
 
 function enableControls() {
-  for (const control of [panel.sky, panel.walk, panel.measure, panel.landscape, panel.haze, panel.edge, panel.streets, panel.link, panel.shot, panel.address, panel.go]) control.disabled = false;
+  for (const control of [panel.sky, panel.walk, panel.measure, panel.landscape, panel.haze, panel.edge, panel.streets, panel.rails, panel.water, panel.flood, panel.sun, panel.link, panel.shot, panel.address, panel.go]) control.disabled = false;
   panel.help.hidden = false;
 }
 
@@ -343,6 +377,14 @@ function add(gltf, { landscape = false, rough = false } = {}) {
   if (landscape) hasHorizon = true;
   else if (!framed && !rough) frame(content);
   addStreetLabels(content.userData.streets ?? []);
+  streets.push(...(content.userData.streets ?? []));
+  addWater(content.userData.water ?? []);
+  addRailways(content.userData.railways ?? []);
+  placeFlood();
+  if (sunOn) {
+    castShadows(content);
+    placeSun();
+  }
   fitFog();
   drawEdge();
   showStatus();
@@ -468,17 +510,6 @@ addEventListener('drop', async (event) => {
   const files = entries.length ? (await Promise.all(entries.map(filesFromEntry))).flat() : [...event.dataTransfer.files];
   openFiles(files);
 });
-const source = new URLSearchParams(location.search).get('src');
-if (source) {
-  if (source.endsWith('.json')) {
-    fetch(source)
-      .then((response) => response.json())
-      .then((manifest) => openTiles(manifest, (name) => new URL(name, new URL(source, location.href)).href, source.split('/').slice(-2, -1)[0]))
-      .catch((error) => { panel.status.textContent = `Could not read ${source}: ${error.message}`; });
-  } else {
-    openGlb(source, source.split('/').pop(), 0);
-  }
-}
 
 panel.sky.addEventListener('click', () => setAtmosphere(atmosphere === 'night' ? daylight() : 'night'));
 panel.haze.addEventListener('click', () => {
@@ -496,7 +527,6 @@ panel.landscape.addEventListener('click', () => {
 });
 panel.link.addEventListener('click', async () => {
   const link = viewLink();
-  history.replaceState(null, '', link);
   try {
     await navigator.clipboard.writeText(link);
     panel.status.textContent = location.search
@@ -583,6 +613,253 @@ function addStreetLabels(streets) {
   }
 }
 
+const flood = new THREE.Mesh(
+  new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
+  new THREE.MeshBasicMaterial({ color: 0x2f6fb3, transparent: true, opacity: 0.55, depthWrite: false }),
+);
+flood.visible = false;
+flood.renderOrder = 3;
+scene.add(flood);
+let flooding = false;
+function placeFlood() {
+  if (!flooding) return;
+  const box = new THREE.Box3().setFromObject(world);
+  if (box.isEmpty()) return;
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const level = Number(panel.floodLevel.value);
+  flood.scale.set(size.x * 1.02, 1, size.z * 1.02);
+  flood.position.set(center.x, level, center.z);
+  const altitude = info.lowest != null ? `${(info.lowest + level).toFixed(1)} m above sea level, ` : '';
+  panel.floodLabel.textContent = `Water at ${altitude}${level.toFixed(1)} m above the lowest ground`;
+}
+panel.flood.addEventListener('click', () => {
+  flooding = !flooding;
+  panel.flood.classList.toggle('active', flooding);
+  panel.floodRow.hidden = !flooding;
+  flood.visible = flooding;
+  placeFlood();
+});
+panel.floodLevel.addEventListener('input', placeFlood);
+
+const waterTime = { value: 0 };
+const waterMaterial = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  fog: false,
+  polygonOffset: true,
+  polygonOffsetFactor: -2,
+  uniforms: { time: waterTime, top: skyColors.top, horizon: skyColors.horizon },
+  vertexShader: `
+    varying vec3 place;
+    void main() {
+      vec4 world = modelMatrix * vec4(position, 1.0);
+      place = world.xyz;
+      gl_Position = projectionMatrix * viewMatrix * world;
+    }`,
+  fragmentShader: `
+    uniform float time;
+    uniform vec3 top;
+    uniform vec3 horizon;
+    varying vec3 place;
+    void main() {
+      vec2 spot = place.xz;
+      float east = 0.04 * (sin(spot.x * 0.9 + time * 1.3) + 0.6 * sin(spot.x * 0.37 - spot.y * 0.52 + time * 0.8));
+      float south = 0.04 * (cos(spot.y * 0.8 + time * 1.1) + 0.6 * cos(spot.y * 0.41 + spot.x * 0.33 - time * 0.9));
+      vec3 normal = normalize(vec3(-east, 1.0, -south));
+      vec3 toEye = normalize(cameraPosition - place);
+      float fresnel = pow(1.0 - max(dot(toEye, normal), 0.0), 3.0);
+      vec3 deep = mix(vec3(0.05, 0.16, 0.24), horizon * 0.35, 0.3);
+      vec3 sky = mix(horizon, top, clamp(reflect(-toEye, normal).y, 0.0, 1.0));
+      gl_FragColor = vec4(mix(deep, sky, 0.25 + 0.65 * fresnel), 0.55 + 0.35 * fresnel);
+      #include <colorspace_fragment>
+    }`,
+});
+const waterSurfaces = new THREE.Group();
+scene.add(waterSurfaces);
+function addWater(waters) {
+  for (const water of waters) {
+    const [outer, ...holes] = water.rings;
+    if (!outer || outer.length < 3) continue;
+    const shape = new THREE.Shape(outer.map(([east, north]) => new THREE.Vector2(east, north)));
+    shape.holes = holes
+      .filter((ring) => ring.length >= 3)
+      .map((ring) => new THREE.Path(ring.map(([east, north]) => new THREE.Vector2(east, north))));
+    const surface = new THREE.Mesh(new THREE.ShapeGeometry(shape).rotateX(-Math.PI / 2), waterMaterial);
+    surface.position.y = water.level + 0.08;
+    surface.renderOrder = 2;
+    waterSurfaces.add(surface);
+  }
+}
+panel.water.addEventListener('click', () => {
+  waterSurfaces.visible = !waterSurfaces.visible;
+  panel.water.classList.toggle('active', waterSurfaces.visible);
+});
+
+const railMaterial = new THREE.MeshBasicMaterial({ color: 0x3d4148, side: THREE.DoubleSide, transparent: true, opacity: 0.9, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3 });
+const railLineMaterial = new THREE.LineBasicMaterial({ color: 0xa9b0b8 });
+const railOverlay = new THREE.Group();
+scene.add(railOverlay);
+function addRailways(lines) {
+  for (const railway of lines) {
+    const points = [];
+    for (let index = 1; index < railway.line.length; index++) {
+      const [from, to] = [railway.line[index - 1], railway.line[index]];
+      const steps = Math.max(1, Math.ceil(Math.hypot(to[0] - from[0], to[1] - from[1]) / 4));
+      for (let step = index === 1 ? 0 : 1; step <= steps; step++) {
+        const [east, north, up] = [0, 1, 2].map((k) => from[k] + ((to[k] - from[k]) * step) / steps);
+        const ground = groundBelow(east, -north, up + 3) ?? up;
+        points.push(new THREE.Vector3(east, ground + 0.12, -north));
+      }
+    }
+    if (points.length < 2) continue;
+    const edge = (offset) => points.map((point, index) => {
+      const along = new THREE.Vector3()
+        .subVectors(points[Math.min(points.length - 1, index + 1)], points[Math.max(0, index - 1)])
+        .setY(0)
+        .normalize();
+      return point.clone().add(new THREE.Vector3(-along.z, 0, along.x).multiplyScalar(offset));
+    });
+    const [left, right] = [edge(0.8), edge(-0.8)];
+    const bed = new THREE.BufferGeometry().setFromPoints(left.flatMap((point, index) => [point, right[index]]));
+    const indices = [];
+    for (let index = 0; index + 1 < left.length; index++) {
+      const corner = 2 * index;
+      indices.push(corner, corner + 1, corner + 2, corner + 1, corner + 3, corner + 2);
+    }
+    bed.setIndex(indices);
+    const track = new THREE.Mesh(bed, railMaterial);
+    track.renderOrder = 2;
+    railOverlay.add(track);
+    for (const offset of [0.72, -0.72]) {
+      const rail = new THREE.Line(new THREE.BufferGeometry().setFromPoints(edge(offset)), railLineMaterial);
+      rail.renderOrder = 3;
+      railOverlay.add(rail);
+    }
+    railways.push(railway);
+  }
+}
+panel.rails.addEventListener('click', () => {
+  railOverlay.visible = !railOverlay.visible;
+  panel.rails.classList.toggle('active', railOverlay.visible);
+});
+
+const TIME_ZONES = { fr: 'Europe/Paris' };
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const sunLight = new THREE.DirectionalLight(0xffffff, 1);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(4096, 4096);
+sunLight.shadow.bias = -0.0003;
+sunLight.visible = false;
+scene.add(sunLight, sunLight.target);
+const shadowMaterial = new THREE.ShadowMaterial({ opacity: 0.42, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1 });
+let sunOn = false;
+
+function castShadows(content) {
+  const meshes = [];
+  content.traverse((object) => {
+    if (object.isMesh && !object.userData.shadow && !isLandscape(object)) meshes.push(object);
+  });
+  for (const mesh of meshes) {
+    mesh.castShadow = true;
+    const overlay = new THREE.Mesh(mesh.geometry, shadowMaterial);
+    overlay.receiveShadow = true;
+    overlay.userData.shadow = true;
+    overlay.raycast = () => {};
+    overlay.renderOrder = 1;
+    mesh.add(overlay);
+  }
+}
+
+function dropShadows() {
+  const overlays = [];
+  world.traverse((object) => {
+    if (object.userData.shadow) overlays.push(object);
+    else if (object.isMesh) object.castShadow = false;
+  });
+  for (const overlay of overlays) overlay.removeFromParent();
+}
+
+function zoneOffset(date, zone) {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      .formatToParts(date)
+      .map((part) => [part.type, part.value]),
+  );
+  return (Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second) - date.getTime()) / 60000;
+}
+
+function sunPosition(time, latitude, longitude) {
+  const degree = Math.PI / 180;
+  const days = (time - Date.UTC(2000, 0, 1, 12)) / 86400000;
+  const anomaly = (357.528 + 0.9856003 * days) * degree;
+  const ecliptic = (280.46 + 0.9856474 * days + 1.915 * Math.sin(anomaly) + 0.02 * Math.sin(2 * anomaly)) * degree;
+  const obliquity = (23.439 - 0.0000004 * days) * degree;
+  const rightAscension = Math.atan2(Math.cos(obliquity) * Math.sin(ecliptic), Math.cos(ecliptic));
+  const declination = Math.asin(Math.sin(obliquity) * Math.sin(ecliptic));
+  const hourAngle = (280.46061837 + 360.98564736629 * days + longitude) * degree - rightAscension;
+  const place = latitude * degree;
+  const elevation = Math.asin(Math.sin(place) * Math.sin(declination) + Math.cos(place) * Math.cos(declination) * Math.cos(hourAngle));
+  const azimuth = Math.atan2(-Math.sin(hourAngle), Math.tan(declination) * Math.cos(place) - Math.sin(place) * Math.cos(hourAngle));
+  return { elevation, azimuth };
+}
+
+function placeSun() {
+  if (!sunOn) return;
+  if (info.latitude == null) {
+    sunLight.visible = false;
+    panel.sunLabel.textContent = 'This scene does not say where it is on Earth: make it again with openscape to study its shadows.';
+    return;
+  }
+  const [year, month, day] = panel.sunDate.value.split('-').map(Number);
+  const hours = Number(panel.sunHour.value);
+  const zone = TIME_ZONES[info.country] ?? 'UTC';
+  const offset = zoneOffset(new Date(Date.UTC(year, month - 1, day, 12)), zone);
+  const { elevation, azimuth } = sunPosition(Date.UTC(year, month - 1, day) + hours * 3600000 - offset * 60000, info.latitude, info.longitude);
+  const minutes = Math.round(hours * 60);
+  const clockTime = `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+  if (elevation <= 0) {
+    sunLight.visible = false;
+    panel.sunLabel.textContent = `${clockTime}: the sun is down`;
+    return;
+  }
+  sunLight.visible = true;
+  const toSun = new THREE.Vector3(Math.sin(azimuth) * Math.cos(elevation), Math.sin(elevation), -Math.cos(azimuth) * Math.cos(elevation));
+  const box = detailedBox();
+  const size = box.isEmpty() ? 400 : Math.min(box.getSize(new THREE.Vector3()).length(), 900);
+  sunLight.target.position.copy(orbit.target);
+  sunLight.position.copy(orbit.target).addScaledVector(toSun, size);
+  const shadow = sunLight.shadow.camera;
+  shadow.left = -size / 2;
+  shadow.right = size / 2;
+  shadow.bottom = -size / 2;
+  shadow.top = size / 2;
+  shadow.near = 1;
+  shadow.far = size * 2;
+  shadow.updateProjectionMatrix();
+  const heading = ((azimuth / degreeOf + 360) % 360);
+  const from = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round(heading / 45) % 8];
+  panel.sunLabel.textContent = `${clockTime} (${zone}): the sun is ${(elevation / degreeOf).toFixed(0)}° high, in the ${from}`;
+}
+const degreeOf = Math.PI / 180;
+panel.sun.addEventListener('click', () => {
+  sunOn = !sunOn;
+  panel.sun.classList.toggle('active', sunOn);
+  panel.sunRow.hidden = !sunOn;
+  if (sunOn) {
+    if (!panel.sunDate.value) panel.sunDate.value = new Date().toISOString().slice(0, 10);
+    castShadows(world);
+    placeSun();
+  } else {
+    sunLight.visible = false;
+    dropShadows();
+  }
+});
+panel.sunDate.addEventListener('input', placeSun);
+panel.sunHour.addEventListener('input', placeSun);
+orbit.addEventListener('end', placeSun);
+
 function inside(ring, east, north) {
   let result = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -624,6 +901,41 @@ function showRows(rows) {
   }
 }
 
+function closest(lines, east, north, reach) {
+  let nearest = null;
+  for (const line of lines) {
+    for (let index = 1; index < line.line.length; index++) {
+      const [from, to] = [line.line[index - 1], line.line[index]];
+      const [alongEast, alongNorth] = [to[0] - from[0], to[1] - from[1]];
+      const length = alongEast * alongEast + alongNorth * alongNorth || 1;
+      const share = Math.min(1, Math.max(0, ((east - from[0]) * alongEast + (north - from[1]) * alongNorth) / length));
+      const distance = Math.hypot(from[0] + share * alongEast - east, from[1] + share * alongNorth - north);
+      if (distance <= reach(line) && (!nearest || distance < nearest.distance)) nearest = { line, distance };
+    }
+  }
+  return nearest?.line ?? null;
+}
+const streetAt = (east, north) => closest(streets, east, north, (street) => street.width / 2 + 3);
+const railwayAt = (east, north) => closest(railways, east, north, () => 1.5);
+
+function describeStreet(street) {
+  clearSelection();
+  showRows([
+    ['Street', street.name],
+    ['Roadway', `${street.width.toFixed(1)} m wide`],
+  ]);
+  const points = street.line.map(([east, north, up]) => {
+    const ground = groundBelow(east, -north, up + 3) ?? up;
+    return new THREE.Vector3(east, ground + 0.3, -north);
+  });
+  outline = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(points),
+    new THREE.LineBasicMaterial({ color: 0xffd24a, depthTest: false, fog: false }),
+  );
+  outline.renderOrder = 10;
+  scene.add(outline);
+}
+
 function describe(building, height) {
   clearSelection();
   showRows([
@@ -631,6 +943,7 @@ function describe(building, height) {
     ['Usage', building.usage || '-'],
     ['Floors', building.floors ?? '-'],
     ['Height', building.height != null ? `${building.height.toFixed(1)} m` : '-'],
+    ['Roof', building.roof ?? '-'],
   ]);
   const points = building.ring.map(([east, north]) => new THREE.Vector3(east, height + 0.3, -north));
   outline = new THREE.LineLoop(
@@ -712,11 +1025,18 @@ function pick(event) {
   }
   const within = hit.point.clone().addScaledVector(raycaster.ray.direction, 0.4);
   const building = buildingAt(within.x, -within.z) ?? buildingAt(hit.point.x, -hit.point.z);
+  const railway = building ? null : railwayAt(hit.point.x, -hit.point.z);
+  const street = building || railway ? null : streetAt(hit.point.x, -hit.point.z);
   if (building) {
     describe(building, hit.point.y);
+  } else if (railway) {
+    clearSelection();
+    showRows([['Railway', railway.nature || '-']]);
+  } else if (street) {
+    describeStreet(street);
   } else {
     clearSelection();
-    showRows([['Here', 'no building outline']]);
+    showRows([['Here', 'no building or street']]);
   }
 }
 renderer.domElement.addEventListener('click', pick);
@@ -863,9 +1183,22 @@ addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
+const source = new URLSearchParams(location.search).get('src');
+if (source) {
+  if (source.endsWith('.json')) {
+    fetch(source)
+      .then((response) => response.json())
+      .then((manifest) => openTiles(manifest, (name) => new URL(name, new URL(source, location.href)).href, source.split('/').slice(-2, -1)[0]))
+      .catch((error) => { panel.status.textContent = `Could not read ${source}: ${error.message}`; });
+  } else {
+    openGlb(source, source.split('/').pop(), 0);
+  }
+}
+
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
   const elapsed = Math.min(clock.getDelta(), 0.1);
+  waterTime.value += elapsed;
   if (walker.isLocked) {
     const step = (held('ShiftLeft', 'ShiftRight') ? 12 : 4) * elapsed;
     const forward = (held('KeyW', 'ArrowUp') ? 1 : 0) - (held('KeyS', 'ArrowDown') ? 1 : 0);

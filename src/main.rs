@@ -12,6 +12,7 @@ mod photo;
 mod ply;
 mod range_reader;
 mod relief;
+mod roofing;
 mod roofs;
 mod scene;
 mod stand_in;
@@ -28,6 +29,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -38,6 +40,7 @@ const STAND_IN_TERRAIN_CELL: f64 = 1.0;
 const TILE_MARGIN: f64 = 50.0;
 const ONE_PIECE_MAX_RADIUS: f64 = 500.0;
 const ROUGH_PHOTO_SHRINK: u32 = 5;
+const CITY_POINTS_PER_SQUARE_METER: f64 = 35.0;
 
 #[derive(Parser)]
 #[command(
@@ -72,6 +75,10 @@ struct Args {
     /// Side of a tile with --tiles, in meters, a multiple of 10
     #[arg(long, default_value_t = 200.0)]
     tile_size: f64,
+    /// Cover the roofs with a clean texture of their material (clay tiles, slate, zinc, flat or green),
+    /// tinted with their color on the photo, instead of the aerial photo itself
+    #[arg(long)]
+    roof_textures: bool,
     /// Download everything again instead of reusing what earlier runs kept
     /// (kept in $OPENSCAPE_CACHE, or the user cache folder under openscape)
     #[arg(long)]
@@ -95,6 +102,7 @@ fn main() -> Result<()> {
 }
 
 fn run(country: &dyn Country, args: &Args) -> Result<()> {
+    let started = Instant::now();
     if args.tile_size < 10.0 || args.tile_size % 10.0 != 0.0 {
         return Err("--tile-size must be a multiple of 10 meters".into());
     }
@@ -127,6 +135,17 @@ fn run(country: &dyn Country, args: &Args) -> Result<()> {
             args.radius
         );
     }
+    let side = 2.0 * args.radius;
+    let in_tiles = if tiles {
+        let across = (side / args.tile_size).ceil().max(1.0);
+        format!(", {:.0} tiles of {:.0} m", across * across, args.tile_size)
+    } else {
+        String::new()
+    };
+    println!(
+        "{side:.0} m square: about {:.1} million LiDAR points in a city center, fewer in the countryside{in_tiles}",
+        CITY_POINTS_PER_SQUARE_METER * side * side / 1e6
+    );
     let mut points = ply::Writer::create(&output, country.credit())?;
     let written = if tiles {
         let folder = output.with_file_name(format!("{name}.tiles"));
@@ -139,7 +158,15 @@ fn run(country: &dyn Country, args: &Args) -> Result<()> {
     };
     points.finish()?;
     println!("wrote {} (points) and {written}", output.display());
+    println!("done in {:.0} s", started.elapsed().as_secs_f64());
     Ok(())
+}
+
+fn timed<T>(step: &str, work: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let done = work();
+    println!("  {step}: {:.1} s", started.elapsed().as_secs_f64());
+    done
 }
 
 fn write_scene(
@@ -155,13 +182,13 @@ fn write_scene(
         photo,
         points: colored,
         ..
-    } = make_part(country, place, area, &Area::EVERYWHERE, None)?;
+    } = make_part(country, args, place, area, &Area::EVERYWHERE, None)?;
     points.add(&colored)?;
     if !args.no_horizon {
-        mesh.horizon = landscape(country, args, place, area, mesh.origin);
+        mesh.horizon = timed("landscape", || landscape(country, args, place, area, mesh.origin));
     }
     let photo = set_time_and_season(&mut mesh, photo, args);
-    glb::write(path, &mesh, &photo)?;
+    timed("GLB", || glb::write(path, &mesh, &photo))?;
     Ok(())
 }
 
@@ -217,7 +244,7 @@ fn write_tiles(
             photo,
             points: colored,
             relief,
-        } = make_part(country, place, &reach, &keep, lowest)?;
+        } = make_part(country, args, place, &reach, &keep, lowest)?;
         lowest = Some(mesh.origin[2]);
         points.add(&colored)?;
         let square = Area {
@@ -279,6 +306,8 @@ fn write_tiles(
         "coordinates": provenance.coordinates,
         "origin": [origin[0], origin[1]],
         "lowest": origin[2],
+        "latitude": place.latitude,
+        "longitude": place.longitude,
     });
     fs::write(
         folder.join("scene.json"),
@@ -289,26 +318,36 @@ fn write_tiles(
 
 fn make_part(
     country: &dyn Country,
+    args: &Args,
     place: &Place,
     area: &Area,
     keep: &Area,
     lowest: Option<f64>,
 ) -> Result<Part> {
-    let buildings = or_nothing(
-        country.buildings(area),
-        "no building outlines, one facade color for all",
-    );
+    let buildings = timed("building outlines", || {
+        or_nothing(
+            country.buildings(area),
+            "no building outlines, one facade color for all",
+        )
+    });
     println!("{} building outlines", buildings.len());
-    let points = read_points(country, area, &buildings)?;
+    let points = timed("LiDAR points", || read_points(country, area, &buildings))?;
     report_points(&points);
 
-    println!("downloading the aerial photo");
-    let photo = photo::lift_shadows(&country.aerial_photo(area, PHOTO_RESOLUTION)?);
+    let photo = timed("aerial photo", || {
+        country
+            .aerial_photo(area, PHOTO_RESOLUTION)
+            .map(|photo| photo::lift_shadows(&photo))
+    })?;
     let water = or_nothing(country.water(area), "no water outlines");
     println!("{} water surfaces", water.len());
     let streets = or_nothing(country.streets(area), "no street names");
-    let mut relief = Relief::measure(&points, &photo, &buildings, area);
-    relief.lay_water(&water);
+    let railways = or_nothing(country.railways(area), "no railways");
+    let relief = timed("relief and roofs", || {
+        let mut relief = Relief::measure(&points, &photo, &buildings, area);
+        relief.lay_water(&water);
+        relief
+    });
     report_relief(&relief);
 
     let origin = [place.x, place.y, lowest.unwrap_or(relief.lowest)];
@@ -318,8 +357,22 @@ fn make_part(
         .filter(|(_, point)| keep.contains(point.position[0], point.position[1]))
         .map(|(colored, _)| colored)
         .collect();
-    let mut mesh = mesh::build(&relief, &photo, &buildings, area, origin, keep);
+    let mut mesh = timed("mesh", || {
+        mesh::build(
+            &relief,
+            &photo,
+            &buildings,
+            area,
+            origin,
+            keep,
+            args.roof_textures,
+        )
+    });
     mesh.streets = mesh::street_lines(&streets, &relief, origin, keep);
+    mesh.railways = mesh::rail_lines(&railways, &relief, origin, keep);
+    mesh.waters = mesh::water_surfaces(&relief, origin, keep);
+    mesh.latitude = place.latitude;
+    mesh.longitude = place.longitude;
     mesh.provenance = provenance(country);
     Ok(Part {
         mesh,
@@ -477,6 +530,7 @@ mod tests {
             no_horizon: false,
             tiles,
             tile_size: 50.0,
+            roof_textures: true,
             no_cache: true,
         }
     }
@@ -534,7 +588,11 @@ mod tests {
             .collect();
         assert_eq!(nodes, ["scene", "landscape"]);
         assert_eq!(glb["asset"]["copyright"], "Testland open data");
-        assert_eq!(glb["scenes"][0]["extras"]["streets"][0]["name"], testland::STREET);
+        let extras = &glb["scenes"][0]["extras"];
+        assert_eq!(extras["streets"][0]["name"], testland::STREET);
+        assert_eq!(extras["railways"][0]["nature"], "Tramway");
+        assert_eq!(extras["water"].as_array().unwrap().len(), 1);
+        assert_eq!(extras["latitude"], testland::LATITUDE);
         assert_eq!(announced_points(&folder.join("scene.ply")), testland_points());
         fs::remove_dir_all(&folder).unwrap();
     }
@@ -556,17 +614,21 @@ mod tests {
             .map(|tile| buildings_in(&glb_json(&tiles_folder.join(tile["file"].as_str().unwrap()))))
             .sum();
         assert_eq!(buildings, testland::building_count());
-        let streets: usize = tiles
-            .iter()
-            .map(|tile| {
-                glb_json(&tiles_folder.join(tile["file"].as_str().unwrap()))["scenes"][0]["extras"]
-                    ["streets"]
-                    .as_array()
-                    .unwrap()
-                    .len()
-            })
-            .sum();
-        assert_eq!(streets, 1);
+        let overlays = |kind: &str| -> usize {
+            tiles
+                .iter()
+                .map(|tile| {
+                    glb_json(&tiles_folder.join(tile["file"].as_str().unwrap()))["scenes"][0]
+                        ["extras"][kind]
+                        .as_array()
+                        .unwrap()
+                        .len()
+                })
+                .sum()
+        };
+        assert_eq!(overlays("streets"), 1);
+        assert_eq!(overlays("railways"), 1);
+        assert_eq!(overlays("water"), 1);
         assert_eq!(manifest["horizon"], "horizon.glb");
         assert!(tiles_folder.join("horizon.glb").exists());
         assert!(tiles.iter().all(|tile| {
