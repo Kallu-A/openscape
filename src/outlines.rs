@@ -44,6 +44,10 @@ impl Outlines {
             .map(|(edge, _)| edge)
     }
 
+    pub fn distance(&self, point: [f64; 2]) -> Option<f64> {
+        self.nearby(point).map(|edge| distance(project(edge, point), point)).min_by(f64::total_cmp)
+    }
+
     fn nearby(&self, point: [f64; 2]) -> impl Iterator<Item = [[f64; 2]; 2]> + '_ {
         self.buckets
             .get(&bucket(point))

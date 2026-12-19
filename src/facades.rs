@@ -7,9 +7,23 @@ use std::hash::{Hash, Hasher};
 pub enum Openings {
     Windows,
     Shopfront,
+    Entrance,
     Lancets,
+    Mansard,
+    Zinc,
     HighBand,
     Blind,
+}
+
+impl Openings {
+    pub fn tile(self) -> (u32, u32) {
+        match self {
+            Openings::Windows => (4, 4),
+            Openings::Entrance | Openings::Mansard => (4, 1),
+            Openings::Lancets => (2, 1),
+            _ => (1, 1),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -46,6 +60,7 @@ pub struct Style {
     pub bay_width: f64,
     pub tint: f64,
     pub shops: bool,
+    pub mansard: bool,
 }
 
 impl Style {
@@ -57,6 +72,7 @@ impl Style {
                 bay_width: 3.0,
                 tint: 1.0,
                 shops: false,
+                mansard: false,
             };
         };
         let worship = building.usage == "Religieux" || matches!(building.nature.as_str(), "Eglise" | "Chapelle");
@@ -95,6 +111,8 @@ impl Style {
         };
         let shops = openings == Openings::Windows
             && (building.usage == "Commercial et services" || building.floors.unwrap_or(0.0) >= 4.0);
+        let mansard =
+            openings == Openings::Windows && building.floors.unwrap_or(0.0) >= 4.0 && material != Material::Concrete;
 
         let mut hasher = DefaultHasher::new();
         if let Some([x, y]) = building.rings.first().and_then(|ring| ring.first()) {
@@ -119,6 +137,7 @@ impl Style {
             bay_width: [2.6, 3.0, 3.4][pick(24, 3) as usize],
             tint: 0.92 + 0.16 * pick(32, 100) as f64 / 100.0,
             shops,
+            mansard,
         }
     }
 }
@@ -135,11 +154,30 @@ impl Material {
     }
 }
 
-pub fn texture(look: Look) -> RgbImage {
-    RgbImage::from_fn(64, 64, |column, row| {
-        let material = material_shade(look.material, column, row);
-        Rgb(opening_color(look, column, row).map(|channel| (255.0 * channel * material).round() as u8))
+pub fn texture(look: Look, night: bool) -> RgbImage {
+    let (bays, floors) = look.openings.tile();
+    RgbImage::from_fn(64 * bays, 64 * floors, |x, y| {
+        let (column, row, bay, floor) = (x % 64, y % 64, x / 64, y / 64);
+        let (color, glass) = opening_color(look, column, row, bay);
+        let material = if glass { 1.0 } else { material_shade(look.material, column, row) };
+        let color = match (night, glass) {
+            (false, _) => color,
+            (true, true) if lit(look.openings, bay, floor) => match look.openings {
+                Openings::Lancets => [0.9, 0.7, 0.4],
+                _ => [1.0, 0.82, 0.5],
+            },
+            (true, true) => color.map(|channel| channel * 0.3),
+            (true, false) => color.map(|channel| channel * 0.25),
+        };
+        Rgb(color.map(|channel| (255.0 * channel * material).round().clamp(0.0, 255.0) as u8))
     })
+}
+
+fn lit(openings: Openings, bay: u32, floor: u32) -> bool {
+    match openings {
+        Openings::Shopfront | Openings::Lancets => true,
+        _ => (bay.wrapping_mul(73_856_093) ^ floor.wrapping_mul(19_349_663)) % 5 < 2,
+    }
 }
 
 fn material_shade(material: Material, column: u32, row: u32) -> f64 {
@@ -155,54 +193,76 @@ fn material_shade(material: Material, column: u32, row: u32) -> f64 {
 
 const SHUTTER_COLORS: [[f64; 3]; 3] = [[0.42, 0.58, 0.48], [0.45, 0.52, 0.64], [0.93, 0.92, 0.88]];
 
-fn opening_color(look: Look, column: u32, row: u32) -> [f64; 3] {
-    let gray = |shade: f64| [shade; 3];
+fn gray(shade: f64) -> [f64; 3] {
+    [shade; 3]
+}
+
+fn window(look: Look, column: u32, row: u32) -> Option<([f64; 3], bool)> {
+    let (left, right, top) = match look.window {
+        0 => (23, 41, 14),
+        1 => (22, 42, 12),
+        _ => (20, 44, 8),
+    };
+    let bottom = 46;
+    let glass = (left..right).contains(&column) && (top..bottom).contains(&row);
+    let frame = (left - 2..right + 2).contains(&column) && (top - 2..bottom + 2).contains(&row);
+    let sill = (left - 4..right + 4).contains(&column) && (bottom + 2..bottom + 5).contains(&row);
+    let railing = look.railings
+        && (left..right).contains(&column)
+        && (bottom - 9..bottom).contains(&row)
+        && (row == bottom - 9 || column % 3 == 0);
+    let shutter = look.shutters > 0
+        && ((left - 10..left - 2).contains(&column) || (right + 2..right + 10).contains(&column))
+        && (top - 2..bottom + 2).contains(&row);
+    if railing {
+        Some((gray(0.12), false))
+    } else if glass {
+        Some((gray(0.2), true))
+    } else if frame || sill {
+        Some((gray(1.0), false))
+    } else if shutter {
+        let slat = if row % 3 == 0 { 0.85 } else { 1.0 };
+        Some((SHUTTER_COLORS[look.shutters as usize - 1].map(|channel| channel * slat), false))
+    } else {
+        None
+    }
+}
+
+fn door(column: u32, row: u32) -> Option<([f64; 3], bool)> {
+    let arch = |inset: f64| {
+        let offset = column as f64 - 31.5;
+        let half = 20.0 - inset;
+        let spring = 24.0;
+        offset.abs() < half && (row as f64 >= spring || (spring - row as f64).hypot(offset) < half)
+    };
+    if arch(2.0) {
+        Some((gray(if column % 10 == 0 { 0.18 } else { 0.26 }), false))
+    } else if arch(0.0) {
+        Some((gray(1.0), false))
+    } else {
+        None
+    }
+}
+
+fn opening_color(look: Look, column: u32, row: u32, bay: u32) -> ([f64; 3], bool) {
+    let wall = (gray(0.86), false);
     match look.openings {
-        Openings::Windows => {
-            let (left, right, top) = match look.window {
-                0 => (23, 41, 14),
-                1 => (22, 42, 12),
-                _ => (20, 44, 8),
-            };
-            let bottom = 46;
-            let glass = (left..right).contains(&column) && (top..bottom).contains(&row);
-            let frame = (left - 2..right + 2).contains(&column) && (top - 2..bottom + 2).contains(&row);
-            let sill = (left - 4..right + 4).contains(&column) && (bottom + 2..bottom + 5).contains(&row);
-            let railing = look.railings
-                && (left..right).contains(&column)
-                && (bottom - 9..bottom).contains(&row)
-                && (row == bottom - 9 || column % 3 == 0);
-            let shutter = look.shutters > 0
-                && ((left - 10..left - 2).contains(&column) || (right + 2..right + 10).contains(&column))
-                && (top - 2..bottom + 2).contains(&row);
-            if railing {
-                gray(0.12)
-            } else if glass {
-                gray(0.2)
-            } else if frame || sill {
-                gray(1.0)
-            } else if shutter {
-                let slat = if row % 3 == 0 { 0.85 } else { 1.0 };
-                SHUTTER_COLORS[look.shutters as usize - 1].map(|channel| channel * slat)
-            } else {
-                gray(0.86)
-            }
-        }
+        Openings::Windows => window(look, column, row).unwrap_or(wall),
+        Openings::Entrance if bay == 1 => door(column, row).unwrap_or(wall),
+        Openings::Entrance => window(Look { railings: false, ..look }, column, row).unwrap_or(wall),
         Openings::Shopfront => {
-            let sign = row < 8;
-            let mullion = (30..34).contains(&column);
             let glass = (4..60).contains(&column) && (12..60).contains(&row);
-            gray(if sign {
-                0.55
-            } else if glass && mullion {
-                0.5
+            if row < 8 {
+                (gray(0.55), false)
+            } else if glass && (30..34).contains(&column) {
+                (gray(0.5), false)
             } else if glass {
-                0.18
+                (gray(0.18), true)
             } else if row >= 60 {
-                0.7
+                (gray(0.7), false)
             } else {
-                0.86
-            })
+                wall
+            }
         }
         Openings::Lancets => {
             let offset = (column as f64 - 31.5).abs();
@@ -215,18 +275,35 @@ fn opening_color(look: Look, column: u32, row: u32) -> [f64; 3] {
                     0.0
                 }
             };
-            let glass = row < 58 && offset < half_width(row);
-            let frame = row < 60 && offset < half_width(row.saturating_sub(2)) + 2.0 && row >= 4;
-            gray(if glass {
-                0.22
-            } else if frame {
-                1.0
+            if row < 58 && offset < half_width(row) {
+                (gray(0.22), true)
+            } else if row < 60 && offset < half_width(row.saturating_sub(2)) + 2.0 && row >= 4 {
+                (gray(1.0), false)
             } else {
-                0.9
-            })
+                (gray(0.9), false)
+            }
         }
-        Openings::HighBand => gray(if (8..20).contains(&row) && column % 16 != 0 { 0.35 } else { 1.0 }),
-        Openings::Blind => gray(1.0),
+        Openings::Mansard | Openings::Zinc => {
+            let offset = (column as f64 - 31.5).abs();
+            let dormer = look.openings == Openings::Mansard && bay % 2 == 0;
+            if dormer && (25..39).contains(&column) && (22..56).contains(&row) {
+                (gray(0.2), true)
+            } else if dormer && (22..42).contains(&column) && (16..58).contains(&row) {
+                (gray(1.0), false)
+            } else if dormer && (6..16).contains(&row) && offset < (row - 6) as f64 * 1.1 {
+                (gray(0.75), false)
+            } else {
+                (gray(if column % 8 == 0 { 0.8 } else { 1.0 }), false)
+            }
+        }
+        Openings::HighBand => {
+            if (8..20).contains(&row) && column % 16 != 0 {
+                (gray(0.35), true)
+            } else {
+                (gray(1.0), false)
+            }
+        }
+        Openings::Blind => (gray(1.0), false),
     }
 }
 
@@ -271,6 +348,19 @@ mod tests {
         assert!(Style::of(Some(&block)).shops);
         assert!(Style::of(Some(&shop)).shops);
         assert!(!Style::of(Some(&house)).shops);
+    }
+
+    #[test]
+    fn at_night_some_windows_glow_and_the_rest_of_the_facade_goes_dark() {
+        let look = Look::plain(Openings::Windows, Material::Render);
+
+        let day = texture(look, false);
+        let night = texture(look, true);
+
+        let glass = day.pixels().filter(|pixel| pixel.0[0] < 60).count();
+        let glowing = night.pixels().filter(|pixel| pixel.0[0] > 200 && pixel.0[2] < 150).count();
+        assert!(glowing > 0 && glowing < glass);
+        assert!(night.get_pixel(2, 2).0[0] < 70);
     }
 
     #[test]

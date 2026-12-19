@@ -29,6 +29,9 @@ struct Args {
     /// PLY point cloud to write, res/<address>.ply by default; the GLB mesh goes next to it
     #[arg(short, long)]
     output: Option<PathBuf>,
+    /// Night scene for the GLB: dark streets and roofs, some windows lit
+    #[arg(long)]
+    night: bool,
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -86,7 +89,10 @@ fn main() -> Result<(), Box<dyn Error>> {
          {colored} buildings with their own"
     );
     let scene = scene::colorize(&points, &photo, &area, &relief);
-    let mesh = mesh::build(&relief, &photo, &buildings, &area);
+    let mut mesh = mesh::build(&relief, &photo, &buildings, &area);
+    if args.night {
+        mesh.turn_to_night();
+    }
 
     let output = args
         .output

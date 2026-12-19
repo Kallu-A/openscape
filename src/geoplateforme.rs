@@ -1,5 +1,5 @@
 use crate::scene::Area;
-use image::{ImageFormat, RgbImage};
+use image::{ImageFormat, RgbImage, imageops};
 use serde_json::Value;
 use std::error::Error;
 use std::thread;
@@ -159,25 +159,43 @@ fn rings(geometry: &Value) -> Vec<Vec<[f64; 2]>> {
 }
 
 pub fn aerial_photo(area: &Area) -> Result<RgbImage, Box<dyn Error>> {
-    let side = ((area.max_x - area.min_x) / 0.2).round().clamp(1.0, 5000.0) as u32;
-    let bbox = format!("{},{},{},{}", area.min_x, area.min_y, area.max_x, area.max_y);
-    let size = side.to_string();
-    let mut response = call(|| {
-        ureq::get("https://data.geopf.fr/wms-r")
-            .query("SERVICE", "WMS")
-            .query("VERSION", "1.3.0")
-            .query("REQUEST", "GetMap")
-            .query("LAYERS", "ORTHOIMAGERY.ORTHOPHOTOS")
-            .query("STYLES", "")
-            .query("FORMAT", "image/jpeg")
-            .query("CRS", "EPSG:2154")
-            .query("BBOX", &bbox)
-            .query("WIDTH", &size)
-            .query("HEIGHT", &size)
-            .call()
-    })?;
-    let jpeg = response.body_mut().with_config().limit(u64::MAX).read_to_vec()?;
-    Ok(image::load_from_memory_with_format(&jpeg, ImageFormat::Jpeg)?.to_rgb8())
+    let side = ((area.max_x - area.min_x) / 0.2).round().clamp(1.0, 12_000.0) as u32;
+    let meters_per_pixel = (area.max_x - area.min_x) / side as f64;
+    let tiles = side.div_ceil(4000);
+    let tile = side.div_ceil(tiles);
+    let mut photo = RgbImage::new(side, side);
+    for row in 0..tiles {
+        for column in 0..tiles {
+            let (left, top) = (column * tile, row * tile);
+            let (width, height) = (tile.min(side - left), tile.min(side - top));
+            let bbox = format!(
+                "{},{},{},{}",
+                area.min_x + left as f64 * meters_per_pixel,
+                area.max_y - (top + height) as f64 * meters_per_pixel,
+                area.min_x + (left + width) as f64 * meters_per_pixel,
+                area.max_y - top as f64 * meters_per_pixel
+            );
+            let (width_text, height_text) = (width.to_string(), height.to_string());
+            let mut response = call(|| {
+                ureq::get("https://data.geopf.fr/wms-r")
+                    .query("SERVICE", "WMS")
+                    .query("VERSION", "1.3.0")
+                    .query("REQUEST", "GetMap")
+                    .query("LAYERS", "ORTHOIMAGERY.ORTHOPHOTOS")
+                    .query("STYLES", "")
+                    .query("FORMAT", "image/jpeg")
+                    .query("CRS", "EPSG:2154")
+                    .query("BBOX", &bbox)
+                    .query("WIDTH", &width_text)
+                    .query("HEIGHT", &height_text)
+                    .call()
+            })?;
+            let jpeg = response.body_mut().with_config().limit(u64::MAX).read_to_vec()?;
+            let piece = image::load_from_memory_with_format(&jpeg, ImageFormat::Jpeg)?.to_rgb8();
+            imageops::replace(&mut photo, &piece, left as i64, top as i64);
+        }
+    }
+    Ok(photo)
 }
 
 pub fn call(

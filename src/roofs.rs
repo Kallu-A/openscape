@@ -5,7 +5,14 @@ type Plane = [f64; 3];
 
 const SIDES: [(i64, i64); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
-pub fn flatten(surface: &mut Grid, buildings: &Grid, count: usize) {
+pub struct Chimney {
+    pub low: [f64; 2],
+    pub high: [f64; 2],
+    pub base: f64,
+    pub top: f64,
+}
+
+pub fn flatten(surface: &mut Grid, buildings: &Grid, count: usize) -> Vec<Chimney> {
     let step = surface.cell_size();
     let mut roofs: Vec<Vec<[f64; 3]>> = vec![Vec::new(); count];
     for (x, y) in buildings.cell_centers() {
@@ -14,16 +21,20 @@ pub fn flatten(surface: &mut Grid, buildings: &Grid, count: usize) {
             roofs[building as usize].push([x, y, surface.at(x, y)]);
         }
     }
+    let mut chimneys = Vec::new();
     for roof in &roofs {
-        for [x, y, z] in flattened(roof, step) {
+        let (cells, found) = flattened(roof, step);
+        for [x, y, z] in cells {
             surface.set(x, y, z);
         }
+        chimneys.extend(found);
     }
+    chimneys
 }
 
-fn flattened(cells: &[[f64; 3]], step: f64) -> Vec<[f64; 3]> {
+fn flattened(cells: &[[f64; 3]], step: f64) -> (Vec<[f64; 3]>, Vec<Chimney>) {
     let Some(&[origin_x, origin_y, _]) = cells.first() else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let local: Vec<[f64; 3]> = cells.iter().map(|&[x, y, z]| [x - origin_x, y - origin_y, z]).collect();
     let places: HashMap<(i64, i64), usize> = local
@@ -38,10 +49,68 @@ fn flattened(cells: &[[f64; 3]], step: f64) -> Vec<[f64; 3]> {
     };
 
     let (planes, labels) = find_regions(&local, &neighbor);
-    (0..local.len())
+
+    let plane_below = |index: usize| {
+        (1..=3i64).find_map(|reach| {
+            (-reach..=reach)
+                .flat_map(|dx| (-reach..=reach).map(move |dy| (dx, dy)))
+                .filter(|&(dx, dy)| dx.abs().max(dy.abs()) == reach)
+                .find_map(|side| neighbor(index, side).and_then(|other| labels[other]))
+                .map(|plane| height(planes[plane], local[index]))
+        })
+    };
+    let rising: Vec<Option<f64>> = (0..local.len())
+        .map(|index| {
+            let z = local[index][2];
+            labels[index]
+                .is_none()
+                .then(|| plane_below(index))
+                .flatten()
+                .filter(|under| (0.8..5.0).contains(&(z - under)))
+        })
+        .collect();
+    let mut in_chimney = vec![false; local.len()];
+    let mut seen = vec![false; local.len()];
+    let mut chimneys = Vec::new();
+    for start in 0..local.len() {
+        if seen[start] || rising[start].is_none() {
+            continue;
+        }
+        let cluster = grow(start, &mut seen, &neighbor, |index| rising[index].is_some());
+        let stands_out = cluster.iter().all(|&index| {
+            SIDES.iter().all(|&side| match neighbor(index, side) {
+                None => true,
+                Some(other) => rising[other].is_some() || local[other][2] < local[index][2] - 0.8,
+            })
+        });
+        if cluster.len() > 16 || !stands_out {
+            continue;
+        }
+        let half = step / 2.0;
+        let mut chimney = Chimney {
+            low: [f64::INFINITY; 2],
+            high: [f64::NEG_INFINITY; 2],
+            base: f64::INFINITY,
+            top: f64::NEG_INFINITY,
+        };
+        for &index in &cluster {
+            in_chimney[index] = true;
+            let [x, y, z] = cells[index];
+            chimney.low = [chimney.low[0].min(x - half), chimney.low[1].min(y - half)];
+            chimney.high = [chimney.high[0].max(x + half), chimney.high[1].max(y + half)];
+            chimney.base = chimney.base.min(rising[index].unwrap_or(z));
+            chimney.top = chimney.top.max(z);
+        }
+        chimneys.push(chimney);
+    }
+
+    let flat: Vec<[f64; 3]> = (0..local.len())
         .map(|index| {
             let cell = local[index];
             let z = cell[2];
+            if in_chimney[index] {
+                return [cells[index][0], cells[index][1], rising[index].unwrap_or(z)];
+            }
             let on_plane = match labels[index] {
                 Some(plane) => Some(height(planes[plane], cell)),
                 None => SIDES
@@ -62,7 +131,8 @@ fn flattened(cells: &[[f64; 3]], step: f64) -> Vec<[f64; 3]> {
             });
             [cells[index][0], cells[index][1], roof]
         })
-        .collect()
+        .collect();
+    (flat, chimneys)
 }
 
 fn find_regions(
@@ -220,7 +290,7 @@ mod tests {
     use super::*;
     use crate::scene::Area;
 
-    fn roof_of(height: impl Fn(f64, f64) -> f64) -> Grid {
+    fn roof_of(height: impl Fn(f64, f64) -> f64) -> (Grid, Vec<Chimney>) {
         let area = Area::around(0.0, 0.0, 10.0);
         let mut surface = Grid::new(&area, 0.5);
         let mut buildings = Grid::new(&area, 0.5);
@@ -233,13 +303,13 @@ mod tests {
                 surface.set(x, y, 0.0);
             }
         }
-        flatten(&mut surface, &buildings, 1);
-        surface
+        let chimneys = flatten(&mut surface, &buildings, 1);
+        (surface, chimneys)
     }
 
     #[test]
     fn a_noisy_gable_roof_comes_out_as_two_flat_slopes() {
-        let surface = roof_of(|x, y| {
+        let (surface, chimneys) = roof_of(|x, y| {
             let noise = ((x * 12.9898 + y * 78.233).sin() * 43758.5453).fract() * 0.2;
             10.0 + 0.5 * (5.0 - x.abs()) + noise
         });
@@ -249,11 +319,12 @@ mod tests {
         assert!((near - far - 1.0).abs() < 0.05);
         let [left, right] = [-2.25, 2.25].map(|x| surface.at(x, -3.75));
         assert!((left - right).abs() < 0.05);
+        assert!(chimneys.is_empty());
     }
 
     #[test]
-    fn two_roof_levels_keep_their_own_height_and_a_lone_chimney_is_smoothed_away() {
-        let surface = roof_of(|x, y| {
+    fn two_roof_levels_keep_their_own_height_and_a_chimney_becomes_a_block_on_a_flat_roof() {
+        let (surface, chimneys) = roof_of(|x, y| {
             if x == 2.25 && y == 2.25 {
                 10.0
             } else if x < 0.0 {
@@ -266,5 +337,8 @@ mod tests {
         assert!((surface.at(-0.25, 0.25) - 12.0).abs() < 0.01);
         assert!((surface.at(0.25, 0.25) - 8.0).abs() < 0.01);
         assert!((surface.at(2.25, 2.25) - 8.0).abs() < 0.01);
+        assert_eq!(chimneys.len(), 1);
+        assert!((chimneys[0].top - 10.0).abs() < 0.01 && (chimneys[0].base - 8.0).abs() < 0.01);
+        assert!((chimneys[0].low[0] - 2.0).abs() < 0.01 && (chimneys[0].high[1] - 2.5).abs() < 0.01);
     }
 }

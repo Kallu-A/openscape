@@ -1,7 +1,7 @@
 use crate::facades::Style;
 use crate::geoplateforme::Building;
 use crate::grid::Grid;
-use crate::roofs;
+use crate::roofs::{self, Chimney};
 use crate::scene::{Area, LidarPoint, photo_color};
 use image::{RgbImage, imageops};
 
@@ -14,6 +14,7 @@ pub struct Relief {
     pub buildings: Grid,
     pub bridges: Grid,
     pub water: Grid,
+    pub chimneys: Vec<Chimney>,
     pub facade: [f64; 3],
     pub canopy: [f64; 3],
     pub building_facades: Vec<Option<[f64; 3]>>,
@@ -55,7 +56,7 @@ impl Relief {
         let building_cells = building_grid(buildings, area);
         clear_poles(&mut surface, &building_cells, area);
         cut_to_outlines(&mut surface, &building_cells);
-        roofs::flatten(&mut surface, &building_cells, buildings.len());
+        let chimneys = roofs::flatten(&mut surface, &building_cells, buildings.len());
         let lean = estimate_lean(&top, &ground, photo, area);
         let mut relief = Self {
             ground,
@@ -66,6 +67,7 @@ impl Relief {
             buildings: building_cells,
             bridges,
             water: Grid::new(area, 0.5),
+            chimneys,
             facade: [200.0, 188.0, 168.0],
             canopy: [80.0, 105.0, 65.0],
             building_facades: vec![None; buildings.len()],

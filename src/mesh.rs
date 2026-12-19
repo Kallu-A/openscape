@@ -1,8 +1,9 @@
-use crate::facades::{Look, Openings, Style};
+use crate::facades::{Look, Material, Openings, Style};
 use crate::geoplateforme::Building;
 use crate::grid::Grid;
 use crate::outlines::Outlines;
 use crate::relief::{Relief, median};
+use crate::roofs::Chimney;
 use crate::scene::{Area, photo_color, sunlight};
 use crate::trees::{self, Tree};
 use image::RgbImage;
@@ -17,6 +18,20 @@ pub struct Mesh {
     pub painted_colors: Vec<[f32; 3]>,
     pub painted_triangles: Vec<[u32; 3]>,
     pub facades: Vec<FacadeSurface>,
+    pub night: bool,
+}
+
+impl Mesh {
+    pub fn turn_to_night(&mut self) {
+        self.night = true;
+        for color in &mut self.ground_colors {
+            let [red, green, blue] = *color;
+            *color = [red * 0.2, green * 0.22, blue * 0.3];
+        }
+        for color in &mut self.painted_colors {
+            *color = color.map(|channel| channel * 0.3);
+        }
+    }
 }
 
 pub struct FacadeSurface {
@@ -85,6 +100,7 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
         painted_colors: Vec::new(),
         painted_triangles: Vec::new(),
         facades: Vec::new(),
+        night: false,
     };
     let mut ground_cells = vec![false; (columns - 1) * (surface.rows() - 1)];
     for row in 0..surface.rows() - 1 {
@@ -128,32 +144,56 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
                     _ => ([0.0, 0.0], facing.map_or([1.0, 0.0], |[east, north]| [-north, east]), facing),
                 };
                 let color = relief.facade_at(x, y).map(|channel| channel * sunlight(facing) * style.tint);
+                let zinc = [125.0, 132.0, 140.0].map(|channel| channel * sunlight(facing));
+                let cornice = color.map(|channel| (channel * 1.15).min(255.0));
 
                 let quad_corners = quad.map(|index| placed[index]);
                 let foot = quad_corners.iter().map(|corner| corner[2]).fold(f64::INFINITY, f64::min);
-                let street_facade =
-                    foot - relief.ground.at(middle[0], middle[1]) < 2.0 && heights[highest] - foot >= 4.0;
-                let look = if street_facade { style.look } else { style.look.with_openings(Openings::Blind) };
-                let (street_level, upper_floors) = if style.shops && street_facade {
-                    let shopfront = style.look.with_openings(Openings::Shopfront);
-                    let (below, above) = split_at_height(&quad_corners, base + style.floor_height);
-                    (Some((shopfront, below)), above)
+                let top = heights[highest];
+                let street_facade = foot - relief.ground.at(middle[0], middle[1]) < 2.0 && top - foot >= 4.0;
+                let on_outline = outlines.distance([middle[0], middle[1]]).is_some_and(|distance| distance < 0.6);
+                let flats = style.look.openings == Openings::Windows;
+
+                let mut pieces: Vec<(Look, Vec<[f64; 3]>, [f64; 3], f64)> = Vec::new();
+                if street_facade && flats {
+                    let ground_floor = base + style.floor_height;
+                    let street = if style.shops { Openings::Shopfront } else { Openings::Entrance };
+                    let (below, above) = split_at_height(&quad_corners, ground_floor);
+                    pieces.push((style.look.with_openings(street), below, color, base));
+                    let roof_line = if style.mansard { top - style.floor_height } else { top };
+                    if roof_line - 0.5 > ground_floor {
+                        let (floors, rest) = split_at_height(&above, roof_line - 0.5);
+                        let (band, roof) = split_at_height(&rest, roof_line);
+                        pieces.push((style.look, floors, color, base));
+                        pieces.push((Look::plain(Openings::Blind, Material::Render), band, cornice, base));
+                        pieces.push((Look::plain(Openings::Mansard, Material::Render), roof, zinc, roof_line));
+                    } else {
+                        pieces.push((style.look, above, color, base));
+                    }
+                } else if street_facade {
+                    pieces.push((style.look, quad_corners.to_vec(), color, base));
+                } else if on_outline || building.is_none() {
+                    pieces.push((style.look.with_openings(Openings::Blind), quad_corners.to_vec(), color, base));
                 } else {
-                    (None, quad_corners.to_vec())
-                };
-                for (look, polygon) in street_level.into_iter().chain([(look, upper_floors)]) {
-                    if polygon.len() < 3 {
+                    pieces.push((Look::plain(Openings::Zinc, Material::Render), quad_corners.to_vec(), zinc, base));
+                }
+
+                for (look, polygon, color, bottom) in pieces {
+                    let span = polygon.iter().map(|corner| corner[2]).fold(f64::NEG_INFINITY, f64::max)
+                        - polygon.iter().map(|corner| corner[2]).fold(f64::INFINITY, f64::min);
+                    if polygon.len() < 3 || span < 0.01 {
                         continue;
                     }
+                    let (bays, floors) = look.openings.tile();
                     let facade = facade_surface(&mut mesh.facades, look);
                     let first = facade.positions.len() as u32;
                     for &[px, py, pz] in &polygon {
-                        let above = pz - base;
-                        let occlusion = 0.7 + 0.3 * (above / 8.0).clamp(0.0, 1.0);
+                        let occlusion = 0.7 + 0.3 * ((pz - base) / 8.0).clamp(0.0, 1.0);
+                        let across = (px - start[0]) * along[0] + (py - start[1]) * along[1];
                         facade.positions.push(local([px, py, pz], origin));
                         facade.uvs.push([
-                            (((px - start[0]) * along[0] + (py - start[1]) * along[1]) / style.bay_width) as f32,
-                            (-above / style.floor_height) as f32,
+                            (across / (style.bay_width * bays as f64)) as f32,
+                            (-(pz - bottom) / (style.floor_height * floors as f64)) as f32,
                         ]);
                         facade.colors.push(color.map(|channel| (channel * occlusion / 255.0).clamp(0.0, 1.0) as f32));
                     }
@@ -170,6 +210,10 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
     add_plinth(&mut mesh, columns, surface.rows());
     merge_flat_ground(&mut mesh, columns, surface.rows(), &ground_cells);
     drop_unused_ground_vertices(&mut mesh);
+
+    for chimney in &relief.chimneys {
+        add_chimney(&mut mesh, chimney, origin);
+    }
 
     for tree in trees::find(relief) {
         let [photo_x, photo_y] = relief.on_photo([tree.x, tree.y, tree.ground + tree.height]);
@@ -250,10 +294,10 @@ fn merge_flat_ground(mesh: &mut Mesh, columns: usize, rows: usize, ground_cells:
             };
             let (mut end_column, mut end_row) = (column + 1, row + 1);
             if flat(column, row) {
-                while end_column < cell_columns && flat(end_column, row) {
+                while end_column < cell_columns && end_column - column < 48 && flat(end_column, row) {
                     end_column += 1;
                 }
-                while end_row < cell_rows && (column..end_column).all(|c| flat(c, end_row)) {
+                while end_row < cell_rows && end_row - row < 48 && (column..end_column).all(|c| flat(c, end_row)) {
                     end_row += 1;
                 }
             }
@@ -381,6 +425,34 @@ fn add_plinth(mesh: &mut Mesh, columns: usize, rows: usize) {
     mesh.painted_triangles.push([corners[0], corners[3], corners[2]]);
 }
 
+fn add_chimney(mesh: &mut Mesh, chimney: &Chimney, origin: [f64; 3]) {
+    let [west, south] = chimney.low;
+    let [east, north] = chimney.high;
+    let (bottom, top) = (chimney.base - 0.3, chimney.top);
+    let brick = [150.0, 88.0, 70.0];
+    let sides = [
+        ([[west, south], [east, south]], [0.0, -1.0]),
+        ([[east, south], [east, north]], [1.0, 0.0]),
+        ([[east, north], [west, north]], [0.0, 1.0]),
+        ([[west, north], [west, south]], [-1.0, 0.0]),
+    ];
+    for ([a, b], outward) in sides {
+        let first = mesh.painted_positions.len() as u32;
+        let color = brick.map(|channel| channel * sunlight(Some(outward)));
+        for [x, y, z] in [[a[0], a[1], bottom], [b[0], b[1], bottom], [b[0], b[1], top], [a[0], a[1], top]] {
+            paint(mesh, local([x, y, z], origin), color);
+        }
+        mesh.painted_triangles.push([first, first + 1, first + 2]);
+        mesh.painted_triangles.push([first, first + 2, first + 3]);
+    }
+    let first = mesh.painted_positions.len() as u32;
+    for [x, y] in [[west, south], [east, south], [east, north], [west, north]] {
+        paint(mesh, local([x, y, top], origin), [80.0, 68.0, 62.0]);
+    }
+    mesh.painted_triangles.push([first, first + 1, first + 2]);
+    mesh.painted_triangles.push([first, first + 2, first + 3]);
+}
+
 fn leafy(photo_color: [f64; 3]) -> [f64; 3] {
     let foliage = [70.0, 100.0, 55.0];
     let brightness = photo_color.iter().sum::<f64>() / foliage.iter().sum::<f64>();
@@ -392,6 +464,30 @@ fn add_tree(mesh: &mut Mesh, tree: &Tree, crown_color: [f64; 3], origin: [f64; 3
     let depth = tree.height * 0.35;
     let crown_center = [tree.x, tree.y, tree.ground + tree.height - depth];
     let crown_bottom = tree.ground + tree.height - 2.0 * depth;
+
+    if tree.conifer {
+        let radius = (tree.height * 0.22).clamp(1.2, 4.0).min(radius);
+        let color = crown_color.map(|channel| channel * 0.8);
+        let apex = [tree.x, tree.y, tree.ground + tree.height];
+        let skirt = tree.ground + 0.2 * tree.height;
+        let segments = 10;
+        let first = mesh.painted_positions.len() as u32;
+        paint(mesh, local(apex, origin), color);
+        for segment in 0..segments {
+            let azimuth = segment as f64 * 2.0 * PI / segments as f64;
+            let outward = [azimuth.cos(), azimuth.sin()];
+            let position = [tree.x + radius * outward[0], tree.y + radius * outward[1], skirt];
+            paint(mesh, local(position, origin), color.map(|channel| channel * 0.55 * sunlight(Some(outward))));
+        }
+        paint(mesh, local([tree.x, tree.y, skirt], origin), color.map(|channel| channel * 0.35));
+        for segment in 0..segments {
+            let next = (segment + 1) % segments;
+            mesh.painted_triangles.push([first, first + 1 + segment, first + 1 + next]);
+            mesh.painted_triangles.push([first + 1 + segments, first + 1 + next, first + 1 + segment]);
+        }
+        add_trunk(mesh, tree, skirt, origin);
+        return;
+    }
 
     let chance = ((tree.x * 12.9898 + tree.y * 78.233).sin() * 43758.5453).fract().abs();
     let side_lobes = if radius < 2.0 || chance < 0.4 {
@@ -417,6 +513,10 @@ fn add_tree(mesh: &mut Mesh, tree: &Tree, crown_color: [f64; 3], origin: [f64; 3
         }
     }
 
+    add_trunk(mesh, tree, crown_bottom, origin);
+}
+
+fn add_trunk(mesh: &mut Mesh, tree: &Tree, crown_bottom: f64, origin: [f64; 3]) {
     let trunk_radius = 0.15 + 0.01 * tree.height;
     let first = mesh.painted_positions.len() as u32;
     for z in [tree.ground, crown_bottom] {
@@ -517,7 +617,7 @@ mod tests {
     }
 
     #[test]
-    fn a_step_between_two_roofs_stays_a_blind_wall_while_the_street_facades_get_windows() {
+    fn a_step_inside_the_roof_is_clad_in_zinc_while_the_street_facades_get_a_door_and_windows() {
         let area = Area::around(0.0, 0.0, 20.0);
         let outline = vec![vec![[-6.0, -6.0], [6.0, -6.0], [6.0, 6.0], [-6.0, 6.0], [-6.0, -6.0]]];
         let mut points = Vec::new();
@@ -553,9 +653,10 @@ mod tests {
                 .flat_map(|facade| facade.positions.iter().map(|position| position[2]))
                 .collect()
         };
-        let blind = heights(Openings::Blind);
-        assert!(!blind.is_empty() && blind.iter().all(|&z| z > 8.9));
-        assert!(heights(Openings::Windows).iter().any(|&z| z < 1.0));
+        let zinc = heights(Openings::Zinc);
+        assert!(!zinc.is_empty() && zinc.iter().all(|&z| z > 8.9));
+        assert!(heights(Openings::Entrance).iter().any(|&z| z < 1.0));
+        assert!(heights(Openings::Windows).iter().all(|&z| z > 2.99));
     }
 
     #[test]
@@ -588,6 +689,45 @@ mod tests {
             ];
             (along.abs() - 6.0).abs() < 0.01 || (across.abs() - 6.0).abs() < 0.01
         }));
+    }
+
+    #[test]
+    fn a_tall_block_gets_a_cornice_and_a_zinc_mansard_on_its_top_floor() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let outline = vec![vec![[-6.0, -6.0], [6.0, -6.0], [6.0, 6.0], [-6.0, 6.0], [-6.0, -6.0]]];
+        let mut points = Vec::new();
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                let (z, class) = if x.abs() < 6.0 && y.abs() < 6.0 { (15.0, 6) } else { (0.0, 2) };
+                points.push(LidarPoint { position: [x, y, z], class });
+            }
+        }
+        let photo = RgbImage::from_pixel(160, 160, Rgb([200, 200, 200]));
+        let block = Building {
+            rings: outline,
+            usage: "Résidentiel".to_string(),
+            floors: Some(5.0),
+            height: Some(15.0),
+            ..Building::default()
+        };
+        let buildings = [block];
+
+        let mesh = build(&Relief::measure(&points, &photo, &buildings, &area), &photo, &buildings, &area);
+
+        let heights = |openings: Openings| -> Vec<f32> {
+            mesh.facades
+                .iter()
+                .filter(|facade| facade.look.openings == openings)
+                .flat_map(|facade| facade.positions.iter().map(|position| position[2]))
+                .collect()
+        };
+        let mansard = heights(Openings::Mansard);
+        let cornice = heights(Openings::Blind);
+        assert!(!mansard.is_empty() && mansard.iter().all(|&z| z >= 11.99));
+        assert!(!cornice.is_empty() && cornice.iter().all(|&z| (11.49..=12.01).contains(&z)));
+        assert!(heights(Openings::Windows).iter().all(|&z| (2.99..=11.51).contains(&z)));
     }
 
     #[test]

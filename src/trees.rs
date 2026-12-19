@@ -1,3 +1,4 @@
+use crate::grid::Grid;
 use crate::relief::Relief;
 
 pub struct Tree {
@@ -6,6 +7,7 @@ pub struct Tree {
     pub ground: f64,
     pub height: f64,
     pub crown_radius: f64,
+    pub conifer: bool,
 }
 
 pub fn find(relief: &Relief) -> Vec<Tree> {
@@ -24,7 +26,14 @@ pub fn find(relief: &Relief) -> Vec<Tree> {
                 });
             let height = top - ground;
             let crown_radius = (height * 0.3).clamp(1.5, 6.0);
-            (height > 3.0 && highest_around).then_some(Tree { x, y, ground, height, crown_radius })
+            (height > 3.0 && highest_around).then(|| Tree {
+                x,
+                y,
+                ground,
+                height,
+                crown_radius,
+                conifer: pointed(crowns, x, y, top, crown_radius),
+            })
         })
         .collect();
     candidates.sort_by(|a, b| b.height.total_cmp(&a.height));
@@ -43,6 +52,19 @@ pub fn find(relief: &Relief) -> Vec<Tree> {
     }
     trees.retain(|tree| tree.crown_radius >= 1.0);
     trees
+}
+
+fn pointed(crowns: &Grid, x: f64, y: f64, top: f64, radius: f64) -> bool {
+    let step = crowns.cell_size();
+    let reach = (radius / step).ceil() as i32;
+    let heights: Vec<f64> = (-reach..=reach)
+        .flat_map(|i| (-reach..=reach).map(move |j| (i as f64 * step, j as f64 * step)))
+        .filter(|(dx, dy)| dx.hypot(*dy) <= radius)
+        .map(|(dx, dy)| crowns.at(x + dx, y + dy))
+        .filter(|z| !z.is_nan())
+        .collect();
+    let near_top = heights.iter().filter(|&&z| z > top - 1.5).count();
+    heights.len() >= 10 && (near_top as f64) < 0.15 * heights.len() as f64
 }
 
 fn clearance(relief: &Relief, tree: &Tree) -> f64 {
@@ -91,6 +113,35 @@ mod tests {
 
         assert_eq!(trees.len(), 2);
         assert!(trees.iter().all(|tree| (tree.height - 12.0).abs() < 0.5 && tree.y.abs() < 0.5));
+    }
+
+    #[test]
+    fn a_pointed_crown_is_a_conifer_and_a_rounded_one_is_not() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let mut points = Vec::new();
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                points.push(LidarPoint { position: [x, y, 0.0], class: 2 });
+                let fir = (x + 8.0).hypot(y);
+                if fir < 4.0 {
+                    points.push(LidarPoint { position: [x, y, 15.0 - 2.5 * fir], class: 5 });
+                }
+                let oak = (x - 8.0).hypot(y);
+                if oak < 4.0 {
+                    points.push(LidarPoint { position: [x, y, 12.0 - oak * oak / 8.0], class: 5 });
+                }
+            }
+        }
+        let photo = RgbImage::from_pixel(100, 100, Rgb([60, 110, 50]));
+
+        let mut trees = find(&Relief::measure(&points, &photo, &[], &area));
+        trees.sort_by(|a, b| a.x.total_cmp(&b.x));
+
+        assert_eq!(trees.len(), 2);
+        assert!(trees[0].conifer);
+        assert!(!trees[1].conifer);
     }
 
     #[test]
