@@ -108,7 +108,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(folder)?;
     }
     ply::write(&output, &scene)?;
-    let glb_output = output.with_extension("glb");
+    let stem = output.file_stem().unwrap_or_default().to_string_lossy();
+    let night = if args.night { "-night" } else { "" };
+    let glb_output = output.with_file_name(format!("{stem}{night}.glb"));
     glb::write(&glb_output, &mesh, &photo)?;
     println!("wrote {} (points) and {} (mesh)", output.display(), glb_output.display());
     Ok(())
