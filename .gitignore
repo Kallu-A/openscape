@@ -1,0 +1,8 @@
+/target
+
+*.ply
+
+.idea/
+.vscode/
+*.swp
+.DS_Store
