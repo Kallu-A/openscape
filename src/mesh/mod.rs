@@ -2,13 +2,13 @@ mod ground;
 mod horizon;
 mod props;
 mod seasons;
-mod tiles;
 mod walls;
 
 pub use horizon::horizon;
 
 use crate::building::Building;
 use crate::facades::{Look, Style};
+use crate::geometry::bounds;
 use crate::outlines::Outlines;
 use crate::photo::photo_color;
 use crate::relief::{Relief, median};
@@ -82,18 +82,29 @@ pub struct FacadeSurface {
 const LAMP_REACH: f32 = 9.0;
 const LAMP_HEAD_VERTICES: u32 = 24;
 
-pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &Area) -> Mesh {
+pub fn build(
+    relief: &Relief,
+    photo: &RgbImage,
+    buildings: &[Building],
+    area: &Area,
+    origin: [f64; 3],
+    keep: &Area,
+) -> Mesh {
     let surface = &relief.surface;
     let columns = surface.columns();
-    let origin = [
-        (area.min_x + area.max_x) / 2.0,
-        (area.min_y + area.max_y) / 2.0,
-        relief.lowest,
-    ];
     let corners: Vec<[f64; 3]> = surface
         .cell_centers()
         .map(|(x, y)| [x, y, surface.at(x, y)])
         .collect();
+    let kept_cells = |low: f64, high: f64, first: f64, count: usize| {
+        let inside =
+            |cell: usize| (low..high).contains(&(first + (cell as f64 + 0.5) * surface.cell_size()));
+        let start = (0..count).find(|&cell| inside(cell)).unwrap_or(count);
+        let end = (start..count).find(|&cell| !inside(cell)).unwrap_or(count);
+        start..end
+    };
+    let cell_columns = kept_cells(keep.min_x, keep.max_x, corners[0][0], columns - 1);
+    let cell_rows = kept_cells(keep.min_y, keep.max_y, corners[0][1], surface.rows() - 1);
 
     let outlines = Outlines::new(buildings);
     let styles: Vec<Style> = buildings
@@ -160,6 +171,10 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
         footprints: buildings
             .iter()
             .enumerate()
+            .filter(|(_, building)| {
+                let (low, high) = bounds(&building.rings);
+                keep.contains((low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0)
+            })
             .map(|(index, building)| {
                 let base = if bases[index].is_finite() {
                     bases[index]
@@ -204,8 +219,8 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
         origin,
     };
     let mut ground_cells = vec![false; (columns - 1) * (surface.rows() - 1)];
-    for row in 0..surface.rows() - 1 {
-        for column in 0..columns - 1 {
+    for row in cell_rows.clone() {
+        for column in cell_columns.clone() {
             let quad = [
                 row * columns + column,
                 row * columns + column + 1,
@@ -225,7 +240,7 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
         columns,
         surface.rows(),
     );
-    ground::add_plinth(&mut mesh, columns, surface.rows());
+    ground::add_plinth(&mut mesh, columns, cell_columns, cell_rows);
     ground::merge_flat_ground(
         &mut mesh,
         columns,
@@ -236,13 +251,20 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
     ground::drop_unused_ground_vertices(&mut mesh);
 
     for chimney in &relief.chimneys {
-        props::add_chimney(&mut mesh, chimney, origin);
+        if keep.contains(chimney.low[0], chimney.low[1]) {
+            props::add_chimney(&mut mesh, chimney, origin);
+        }
     }
     for lamp in &relief.lamps {
-        props::add_lamp(&mut mesh, lamp, origin);
+        if keep.contains(lamp.x, lamp.y) {
+            props::add_lamp(&mut mesh, lamp, origin);
+        }
     }
 
     for tree in trees::find(relief) {
+        if !keep.contains(tree.x, tree.y) {
+            continue;
+        }
         let [photo_x, photo_y] = relief.on_photo([tree.x, tree.y, tree.ground + tree.height]);
         let reach = tree.crown_radius / 2.0;
         let samples: Vec<[u8; 3]> = (-4..=4)
@@ -300,11 +322,14 @@ mod tests {
             }
         }
 
+        let relief = Relief::measure(&points, &photo, &[], &area);
         let mesh = build(
-            &Relief::measure(&points, &photo, &[], &area),
+            &relief,
             &photo,
             &[],
             &area,
+            [0.0, 0.0, relief.lowest],
+            &Area::EVERYWHERE,
         );
 
         assert!(!walls(&mesh).is_empty());
@@ -359,11 +384,14 @@ mod tests {
         };
         let buildings = [flats];
 
+        let relief = Relief::measure(&points, &photo, &buildings, &area);
         let mesh = build(
-            &Relief::measure(&points, &photo, &buildings, &area),
+            &relief,
             &photo,
             &buildings,
             &area,
+            [0.0, 0.0, relief.lowest],
+            &Area::EVERYWHERE,
         );
 
         let heights = |openings: Openings| -> Vec<f32> {
@@ -411,11 +439,14 @@ mod tests {
             ..Building::default()
         }];
 
+        let relief = Relief::measure(&points, &photo, &buildings, &area);
         let mesh = build(
-            &Relief::measure(&points, &photo, &buildings, &area),
+            &relief,
             &photo,
             &buildings,
             &area,
+            [0.0, 0.0, relief.lowest],
+            &Area::EVERYWHERE,
         );
 
         assert!(!walls(&mesh).is_empty());
@@ -474,11 +505,14 @@ mod tests {
         };
         let buildings = [block];
 
+        let relief = Relief::measure(&points, &photo, &buildings, &area);
         let mesh = build(
-            &Relief::measure(&points, &photo, &buildings, &area),
+            &relief,
             &photo,
             &buildings,
             &area,
+            [0.0, 0.0, relief.lowest],
+            &Area::EVERYWHERE,
         );
 
         let heights = |openings: Openings| -> Vec<f32> {
@@ -535,11 +569,14 @@ mod tests {
         };
         let buildings = [shop];
 
+        let relief = Relief::measure(&points, &photo, &buildings, &area);
         let mesh = build(
-            &Relief::measure(&points, &photo, &buildings, &area),
+            &relief,
             &photo,
             &buildings,
             &area,
+            [0.0, 0.0, relief.lowest],
+            &Area::EVERYWHERE,
         );
 
         let heights = |openings: Openings| -> Vec<f32> {
@@ -571,11 +608,14 @@ mod tests {
             })
             .collect();
 
+        let relief = Relief::measure(&points, &photo, &[], &area);
         let mesh = build(
-            &Relief::measure(&points, &photo, &[], &area),
+            &relief,
             &photo,
             &[],
             &area,
+            [0.0, 0.0, relief.lowest],
+            &Area::EVERYWHERE,
         );
 
         let area_drawn: f32 = mesh
@@ -631,11 +671,14 @@ mod tests {
             }
         }
 
+        let relief = Relief::measure(&points, &photo, &[], &area);
         let mesh = build(
-            &Relief::measure(&points, &photo, &[], &area),
+            &relief,
             &photo,
             &[],
             &area,
+            [0.0, 0.0, relief.lowest],
+            &Area::EVERYWHERE,
         );
 
         assert!(
@@ -653,5 +696,72 @@ mod tests {
                 .iter()
                 .any(|color| color[1] > color[0] && color[1] > color[2])
         );
+    }
+
+    #[test]
+    fn halves_built_side_by_side_cover_the_ground_once_and_share_the_buildings_out() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let outline = vec![vec![
+            [-6.0, -6.0],
+            [6.0, -6.0],
+            [6.0, 6.0],
+            [-6.0, 6.0],
+            [-6.0, -6.0],
+        ]];
+        let mut points = Vec::new();
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                let (z, class) = if x.abs() < 6.0 && y.abs() < 6.0 {
+                    (9.0, 6)
+                } else {
+                    (0.0, 2)
+                };
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
+            }
+        }
+        let photo = RgbImage::from_pixel(160, 160, Rgb([200, 200, 200]));
+        let buildings = [Building {
+            rings: outline,
+            ..Building::default()
+        }];
+        let relief = Relief::measure(&points, &photo, &buildings, &area);
+        let origin = [0.0, 0.0, relief.lowest];
+        let built = |keep: &Area| build(&relief, &photo, &buildings, &area, origin, keep);
+        let ground = |mesh: &Mesh| -> f64 {
+            mesh.ground_triangles
+                .iter()
+                .map(|triangle| {
+                    let [a, b, c] = triangle
+                        .map(|index| mesh.ground_positions[index as usize].map(f64::from));
+                    ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
+                })
+                .sum()
+        };
+
+        let whole = built(&Area::EVERYWHERE);
+        let west = built(&Area {
+            max_x: 0.0,
+            ..Area::EVERYWHERE
+        });
+        let east = built(&Area {
+            min_x: 0.0,
+            ..Area::EVERYWHERE
+        });
+
+        assert!(ground(&west) > 100.0 && ground(&east) > 100.0);
+        assert!(
+            (ground(&west) + ground(&east) - ground(&whole)).abs() < 0.05,
+            "west {} + east {} against whole {}",
+            ground(&west),
+            ground(&east),
+            ground(&whole)
+        );
+        assert_eq!(whole.footprints.len(), 1);
+        assert_eq!(west.footprints.len() + east.footprints.len(), 1);
     }
 }

@@ -2,6 +2,7 @@ use super::{LAMP_REACH, Mesh, paint};
 use crate::grid::Grid;
 use crate::relief::Lamp;
 use std::f64::consts::PI;
+use std::ops::Range;
 
 pub(super) fn cells_near_lamps(
     lamps: &[Lamp],
@@ -176,16 +177,24 @@ pub(super) fn openness(surface: &Grid, x: f64, y: f64, z: f64) -> f64 {
     (1.0 - 0.6 * blocked / 8.0).clamp(0.5, 1.0)
 }
 
-pub(super) fn add_plinth(mesh: &mut Mesh, columns: usize, rows: usize) {
+pub(super) fn add_plinth(
+    mesh: &mut Mesh,
+    columns: usize,
+    cell_columns: Range<usize>,
+    cell_rows: Range<usize>,
+) {
+    if cell_columns.is_empty() || cell_rows.is_empty() {
+        return;
+    }
     let base = -3.0;
-    let border: Vec<usize> = (0..columns)
-        .chain((1..rows).map(|row| row * columns + columns - 1))
-        .chain(
-            (0..columns - 1)
-                .rev()
-                .map(|column| (rows - 1) * columns + column),
-        )
-        .chain((1..rows - 1).rev().map(|row| row * columns))
+    let (left, right) = (cell_columns.start, cell_columns.end);
+    let (bottom, top) = (cell_rows.start, cell_rows.end);
+    let vertex = |column: usize, row: usize| row * columns + column;
+    let border: Vec<usize> = (left..right)
+        .map(|column| vertex(column, bottom))
+        .chain((bottom..top).map(|row| vertex(right, row)))
+        .chain((left + 1..=right).rev().map(|column| vertex(column, top)))
+        .chain((bottom + 1..=top).rev().map(|row| vertex(left, row)))
         .collect();
 
     let first = mesh.painted_positions.len() as u32;
@@ -202,7 +211,8 @@ pub(super) fn add_plinth(mesh: &mut Mesh, columns: usize, rows: usize) {
         mesh.painted_triangles.push([top, bottom, next_bottom]);
         mesh.painted_triangles.push([top, next_bottom, next_top]);
     }
-    let corners = [0, columns - 1, columns + rows - 2, 2 * columns + rows - 3]
+    let (width, height) = (right - left, top - bottom);
+    let corners = [0, width, width + height, 2 * width + height]
         .map(|corner| first + 2 * corner as u32 + 1);
     mesh.painted_triangles
         .push([corners[0], corners[2], corners[1]]);

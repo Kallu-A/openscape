@@ -1,4 +1,6 @@
 mod france;
+#[cfg(test)]
+pub mod testland;
 
 use crate::building::Building;
 use crate::geometry::Ring;

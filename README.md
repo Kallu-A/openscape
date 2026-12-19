@@ -6,10 +6,10 @@ Type an address, get a textured 3D scene of the place, in Rust, from open data o
 openscape "place du capitole toulouse" --radius 100
 openscape "place du capitole toulouse" --radius 100 --night
 openscape "place du capitole toulouse" --radius 100 --winter
-openscape "place du capitole toulouse" --radius 500 --tiles --no-horizon
+openscape "place du capitole toulouse" --radius 1000 --tiles
 ```
 
-`--country` picks the country whose data sources to use (`fr`, the default, is the only one so far); `--night` and `--winter` can go together; `--no-horizon` leaves out the landscape around (otherwise it comes as its own `landscape` object in the GLB, which Blender, Godot or Unity list apart, so it can be hidden or deleted after import, and the viewer's Landscape button hides it); `--tiles` writes the scene as 200 m tiles plus a `scene.json` the viewer loads progressively, nearest first, instead of one GLB.
+`--country` picks the country whose data sources to use (`fr`, the default, is the only one so far); `--night` and `--winter` can go together; `--no-horizon` leaves out the landscape around (otherwise it comes as its own `landscape` object in the GLB, which Blender, Godot or Unity list apart, so it can be hidden or deleted after import, and the viewer's Landscape button hides it); `--tiles` builds and writes the scene tile by tile (200 m, or `--tile-size`, a multiple of 10 m) plus a `scene.json` the viewer loads progressively, nearest first, instead of one GLB: only one tile is in memory at a time, so large radiuses fit. Each tile is measured with 50 m of the scene around it, so roofs and trees across its edge come out whole and the same on both sides, then keeps only its own cells, buildings, trees and points: the tiles meet without gap or overlap.
 
 Two files land in `res/` (or wherever `-o` says):
 
@@ -59,7 +59,7 @@ Build with `--release`: the debug build is many times slower on the roof fitting
 - **`LiDAR HD does not cover this place yet`**: not an error; the scene is built from the terrain model and BD TOPO heights, with flat roofs. Check the coverage map, it grows every few months.
 - **An HTTP 429 or 5xx error**: the IGN services are busy or down. Each request is retried four times with a growing pause; if it still fails, try again later (the [Géoplateforme status page](https://geoservices.ign.fr/actualites) announces outages).
 - **`no building outlines`, `no water outlines`, `no landscape around`**: that one source did not answer; the scene is still written without it.
-- **The run is slow or runs out of memory**: points and photo grow with the square of the radius (about 1.4 million points for `--radius 100` in a city center, 12 million for `--radius 300`). Lower `--radius`, add `--no-horizon`, and build with `--release`.
+- **The run is slow or runs out of memory**: in one piece, points and photo grow with the square of the radius (about 1.4 million points for `--radius 100` in a city center, 12 million for `--radius 300`). Use `--tiles`, which holds one tile at a time whatever the radius, and build with `--release`.
 - **The GLB is too heavy for the viewer**: use `--tiles`, which writes 200 m tiles the viewer loads one after the other, nearest first.
 - **The viewer stays empty**: it loads Three.js from a CDN, so it needs network access; open the browser console (F12) for the error. For `?src=`, serve the folder with `python -m http.server`, since browsers refuse to load local files from a page opened as `file://`.
 - **Another glTF viewer refuses the GLB**: it must support `KHR_mesh_quantization`, `KHR_texture_transform` and `KHR_materials_unlit`, as Three.js, Blender, Godot and glTFast do.
@@ -67,9 +67,10 @@ Build with `--release`: the debug build is many times slower on the roof fitting
 ## Layout
 
 ```text
-src/main.rs           command line, the steps from address to files
+src/main.rs           command line, the steps from address to files, in one piece or tile by tile
 src/country/mod.rs    the Country trait every country's data sources implement, and the list of countries
 src/country/france.rs France: IGN geocoder, LiDAR HD, BD ORTHO, RGE ALTI and BD TOPO, read into the generic model
+src/country/testland.rs a made-up country with a few buildings, a tree and a pond, for the end-to-end tests
 src/building.rs       the generic building: outline, kind, floors, height, wall material
 src/http.rs           HTTP requests retried while a service is busy
 src/geometry.rs       rings: bounds, point in polygon, repeatable noise
@@ -87,15 +88,18 @@ src/mesh/ground.rs    ground and roofs: shading, flat patches merged, plinth
 src/mesh/walls.rs     walls cut into shop or door level, floors, cornice and mansard
 src/mesh/props.rs     trees, chimney blocks, lamp posts
 src/mesh/horizon.rs   the low-detail landscape around
-src/mesh/tiles.rs     the scene cut into tiles
+
 src/mesh/seasons.rs   night and winter
 src/trees.rs          finds the trees: peaks of the high vegetation
 src/outlines.rs       building outlines, to straighten the walls
 src/facades.rs        facade style of each building and its generated texture
-src/ply.rs            PLY export (points)
+src/ply.rs            PLY export (points), written as they come
 src/glb.rs            GLB export (mesh, photo embedded, building details for the viewer)
 viewer/index.html     Three.js viewer: sky, day and night, tiles, walking, measuring, address search, building details
+tests/fixtures/ign/   small real IGN answers (geocoder, BD TOPO buildings, RGE ALTI), to test the French adapter offline
 ```
+
+`cargo test` runs offline: the French adapter reads the recorded IGN answers, and the whole chain, from the address to the PLY, the GLB and the tiles, runs on Testland.
 
 The LiDAR tiles and the photo tiles download in parallel, and the heavy steps (roof planes building by building, the photo lean, the ground shading, point colors, texture encoding) run on every core with [rayon](https://crates.io/crates/rayon), with the same result as on one core.
 
@@ -104,8 +108,8 @@ The LiDAR tiles and the photo tiles download in parallel, and the heavy steps (r
 - Walls get generic windows, not their real ones. Street-level photos ([Panoramax](https://panoramax.fr)) could show them, one day.
 - Trees are models, not their real shape: close trees in a row can merge into one.
 - Where a BD TOPO outline and the LiDAR roof edge disagree by more than a meter, the steps stay.
-- The roof lean is measured once for the whole square. Where the aerial photo is stitched from two flights, part of the roofs keep a small offset.
-- Large squares get heavy fast: about 1.4 million points for `--radius 100` in a city center, 12 million for `--radius 300`.
+- The roof lean is measured once for the whole square (once per tile with `--tiles`). Where the aerial photo is stitched from two flights, part of the roofs keep a small offset, and with `--tiles` a roof across two tiles can show a small step in its photo at the tile edge.
+- In one piece, large squares get heavy fast: about 1.4 million points for `--radius 100` in a city center, 12 million for `--radius 300`. With `--tiles` only one tile is held at a time.
 
 ## Adding a country
 

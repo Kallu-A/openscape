@@ -14,6 +14,13 @@ pub struct Area {
 }
 
 impl Area {
+    pub const EVERYWHERE: Area = Area {
+        min_x: f64::NEG_INFINITY,
+        min_y: f64::NEG_INFINITY,
+        max_x: f64::INFINITY,
+        max_y: f64::INFINITY,
+    };
+
     pub fn around(x: f64, y: f64, radius: f64) -> Self {
         Self {
             min_x: x - radius,
@@ -21,6 +28,10 @@ impl Area {
             max_x: x + radius,
             max_y: y + radius,
         }
+    }
+
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        (self.min_x..self.max_x).contains(&x) && (self.min_y..self.max_y).contains(&y)
     }
 }
 
@@ -70,9 +81,8 @@ pub fn colorize(
     photo: &RgbImage,
     area: &Area,
     relief: &Relief,
+    origin: [f64; 3],
 ) -> Vec<ColoredPoint> {
-    let center_x = (area.min_x + area.max_x) / 2.0;
-    let center_y = (area.min_y + area.max_y) / 2.0;
     points
         .par_iter()
         .map(|point| {
@@ -98,9 +108,9 @@ pub fn colorize(
             };
             ColoredPoint {
                 position: [
-                    (x - center_x) as f32,
-                    (y - center_y) as f32,
-                    (z - relief.lowest) as f32,
+                    (x - origin[0]) as f32,
+                    (y - origin[1]) as f32,
+                    (z - origin[2]) as f32,
                 ],
                 normal,
                 color,
@@ -154,13 +164,14 @@ mod tests {
             &photo,
             &area,
             &Relief::measure(&points, &photo, &[], &area),
+            [1000.0, 2000.0, 150.0],
         );
 
         assert_eq!(scene[0].color, [200, 80, 40]);
     }
 
     #[test]
-    fn the_scene_is_centered_on_the_address_with_its_lowest_point_at_zero() {
+    fn points_are_placed_around_the_origin_of_the_scene() {
         let area = Area::around(1000.0, 2000.0, 10.0);
         let photo = RgbImage::new(4, 4);
         let points = [
@@ -179,6 +190,7 @@ mod tests {
             &photo,
             &area,
             &Relief::measure(&points, &photo, &[], &area),
+            [1000.0, 2000.0, 140.0],
         );
 
         assert_eq!(scene[0].position, [2.0, -3.0, 10.0]);
@@ -211,6 +223,7 @@ mod tests {
             &photo,
             &area,
             &Relief::measure(&points, &photo, &[], &area),
+            [0.0, 0.0, 0.0],
         );
 
         assert_eq!(scene[0].color, [255, 0, 0]);

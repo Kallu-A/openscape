@@ -20,17 +20,21 @@ use building::Building;
 use clap::Parser;
 use country::{Country, Place};
 use image::RgbImage;
-use mesh::{Mesh, Provenance};
+use mesh::{Horizon, Mesh, Provenance};
 use relief::Relief;
 use scene::{Area, ColoredPoint, LidarPoint};
+use serde_json::{Value, json};
 use std::fs;
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+type Points = ply::Writer<BufWriter<fs::File>>;
+
 const PHOTO_RESOLUTION: f64 = 0.2;
 const STAND_IN_TERRAIN_CELL: f64 = 1.0;
-const TILE_SIZE: f32 = 200.0;
+const TILE_MARGIN: f64 = 50.0;
 
 #[derive(Parser)]
 #[command(
@@ -58,16 +62,31 @@ struct Args {
     /// Leave out the low-detail landscape that otherwise stretches one radius beyond the scene on every side
     #[arg(long)]
     no_horizon: bool,
-    /// Write 200 m tiles and a scene.json the viewer loads progressively, instead of one GLB
+    /// Build and write the scene tile by tile, with a scene.json the viewer loads progressively,
+    /// instead of one GLB: needed for large radiuses, which do not fit in memory at once
     #[arg(long)]
     tiles: bool,
+    /// Side of a tile with --tiles, in meters, a multiple of 10
+    #[arg(long, default_value_t = 200.0)]
+    tile_size: f64,
+}
+
+struct Part {
+    mesh: Mesh,
+    photo: RgbImage,
+    points: Vec<ColoredPoint>,
 }
 
 fn main() -> Result<()> {
     let args = Args::parse();
     let country = country::named(&args.country)?;
-    let country = country.as_ref();
+    run(country.as_ref(), &args)
+}
 
+fn run(country: &dyn Country, args: &Args) -> Result<()> {
+    if args.tile_size < 10.0 || args.tile_size % 10.0 != 0.0 {
+        return Err("--tile-size must be a multiple of 10 meters".into());
+    }
     let place = country.locate(&args.address)?;
     println!(
         "{} ({} {:.0}, {:.0})",
@@ -78,42 +97,215 @@ fn main() -> Result<()> {
     );
     let area = Area::around(place.x, place.y, args.radius);
 
+    let output = args
+        .output
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("res").join(format!("{}.ply", file_name(&place.label))));
+    if let Some(folder) = output.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let stem = output.file_stem().unwrap_or_default().to_string_lossy();
+    let night = if args.night { "-night" } else { "" };
+    let winter = if args.winter { "-winter" } else { "" };
+    let name = format!("{stem}{night}{winter}");
+
+    let mut points = ply::Writer::create(&output, country.credit())?;
+    let written = if args.tiles {
+        let folder = output.with_file_name(format!("{name}.tiles"));
+        let count = write_tiles(country, args, &place, &area, &folder, &mut points)?;
+        format!("{count} tiles in {}", folder.display())
+    } else {
+        let glb_output = output.with_file_name(format!("{name}.glb"));
+        write_scene(country, args, &place, &area, &glb_output, &mut points)?;
+        format!("{} (mesh)", glb_output.display())
+    };
+    points.finish()?;
+    println!("wrote {} (points) and {written}", output.display());
+    Ok(())
+}
+
+fn write_scene(
+    country: &dyn Country,
+    args: &Args,
+    place: &Place,
+    area: &Area,
+    path: &Path,
+    points: &mut Points,
+) -> Result<()> {
+    let Part {
+        mut mesh,
+        photo,
+        points: colored,
+    } = make_part(country, place, area, &Area::EVERYWHERE, None)?;
+    points.add(&colored)?;
+    if !args.no_horizon {
+        mesh.horizon = landscape(country, args, place, area, mesh.origin);
+    }
+    let photo = set_time_and_season(&mut mesh, photo, args);
+    glb::write(path, &mesh, &photo)?;
+    Ok(())
+}
+
+fn write_tiles(
+    country: &dyn Country,
+    args: &Args,
+    place: &Place,
+    area: &Area,
+    folder: &Path,
+    points: &mut Points,
+) -> Result<usize> {
+    fs::create_dir_all(folder)?;
+    let size = args.tile_size;
+    let across = ((area.max_x - area.min_x) / size).ceil().max(1.0) as usize;
+    let down = ((area.max_y - area.min_y) / size).ceil().max(1.0) as usize;
+    let corner = |column: usize, row: usize| {
+        [
+            area.min_x + column as f64 * size,
+            area.min_y + row as f64 * size,
+        ]
+    };
+    let mut order: Vec<[usize; 2]> = (0..down)
+        .flat_map(|row| (0..across).map(move |column| [column, row]))
+        .collect();
+    order.sort_by(|&[a_column, a_row], &[b_column, b_row]| {
+        let distance = |[x, y]: [f64; 2]| (x + size / 2.0 - place.x).hypot(y + size / 2.0 - place.y);
+        distance(corner(a_column, a_row)).total_cmp(&distance(corner(b_column, b_row)))
+    });
+
+    let mut lowest = None;
+    let mut listed = Vec::new();
+    for (done, &[column, row]) in order.iter().enumerate() {
+        println!("tile {} of {} ({column}, {row})", done + 1, order.len());
+        let low = corner(column, row);
+        let high = [
+            (low[0] + size).min(area.max_x),
+            (low[1] + size).min(area.max_y),
+        ];
+        let keep = Area {
+            min_x: if column == 0 { f64::NEG_INFINITY } else { low[0] },
+            min_y: if row == 0 { f64::NEG_INFINITY } else { low[1] },
+            max_x: if column + 1 == across { f64::INFINITY } else { high[0] },
+            max_y: if row + 1 == down { f64::INFINITY } else { high[1] },
+        };
+        let reach = Area {
+            min_x: (low[0] - TILE_MARGIN).max(area.min_x),
+            min_y: (low[1] - TILE_MARGIN).max(area.min_y),
+            max_x: (high[0] + TILE_MARGIN).min(area.max_x),
+            max_y: (high[1] + TILE_MARGIN).min(area.max_y),
+        };
+        let Part {
+            mut mesh,
+            photo,
+            points: colored,
+        } = make_part(country, place, &reach, &keep, lowest)?;
+        lowest = Some(mesh.origin[2]);
+        points.add(&colored)?;
+        let photo = set_time_and_season(&mut mesh, photo, args);
+        let file = format!("tile_{column}_{row}.glb");
+        glb::write(&folder.join(&file), &mesh, &photo)?;
+        let center = [
+            ((low[0] + high[0]) / 2.0 - place.x) as f32,
+            ((low[1] + high[1]) / 2.0 - place.y) as f32,
+        ];
+        listed.push(json!({ "file": file, "center": center, "size": size }));
+    }
+
+    let origin = [place.x, place.y, lowest.unwrap_or_default()];
+    let provenance = provenance(country);
+    let horizon = if args.no_horizon {
+        None
+    } else {
+        landscape(country, args, place, area, origin)
+    };
+    let horizon_file = match horizon {
+        Some(horizon) => {
+            let mut around = Mesh {
+                horizon: Some(horizon),
+                origin,
+                provenance: provenance.clone(),
+                ..Mesh::default()
+            };
+            let no_photo = set_time_and_season(&mut around, RgbImage::new(1, 1), args);
+            glb::write(&folder.join("horizon.glb"), &around, &no_photo)?;
+            json!("horizon.glb")
+        }
+        None => Value::Null,
+    };
+    let count = listed.len();
+    let manifest = json!({
+        "tiles": listed,
+        "horizon": horizon_file,
+        "night": args.night,
+        "winter": args.winter,
+        "country": provenance.country,
+        "coordinates": provenance.coordinates,
+        "origin": [origin[0], origin[1]],
+        "lowest": origin[2],
+    });
+    fs::write(
+        folder.join("scene.json"),
+        serde_json::to_string_pretty(&manifest)?,
+    )?;
+    Ok(count)
+}
+
+fn make_part(
+    country: &dyn Country,
+    place: &Place,
+    area: &Area,
+    keep: &Area,
+    lowest: Option<f64>,
+) -> Result<Part> {
     let buildings = or_nothing(
-        country.buildings(&area),
+        country.buildings(area),
         "no building outlines, one facade color for all",
     );
     println!("{} building outlines", buildings.len());
-    let points = read_points(country, &area, &buildings)?;
+    let points = read_points(country, area, &buildings)?;
     report_points(&points);
 
     println!("downloading the aerial photo");
-    let photo = photo::lift_shadows(&country.aerial_photo(&area, PHOTO_RESOLUTION)?);
-    let water = or_nothing(country.water(&area), "no water outlines");
+    let photo = photo::lift_shadows(&country.aerial_photo(area, PHOTO_RESOLUTION)?);
+    let water = or_nothing(country.water(area), "no water outlines");
     println!("{} water surfaces", water.len());
-    let mut relief = Relief::measure(&points, &photo, &buildings, &area);
+    let mut relief = Relief::measure(&points, &photo, &buildings, area);
     relief.lay_water(&water);
     report_relief(&relief);
 
-    let scene = scene::colorize(&points, &photo, &area, &relief);
-    let mut mesh = mesh::build(&relief, &photo, &buildings, &area);
-    mesh.provenance = Provenance {
-        country: country.code().to_string(),
-        coordinates: country.coordinates().to_string(),
-        credit: country.credit().to_string(),
-    };
-    if !args.no_horizon {
-        add_landscape(country, &mut mesh, &place, &area, args.radius, args.winter);
-    }
+    let origin = [place.x, place.y, lowest.unwrap_or(relief.lowest)];
+    let colored = scene::colorize(&points, &photo, area, &relief, origin)
+        .into_iter()
+        .zip(&points)
+        .filter(|(_, point)| keep.contains(point.position[0], point.position[1]))
+        .map(|(colored, _)| colored)
+        .collect();
+    let mut mesh = mesh::build(&relief, &photo, &buildings, area, origin, keep);
+    mesh.provenance = provenance(country);
+    Ok(Part {
+        mesh,
+        photo,
+        points: colored,
+    })
+}
+
+fn set_time_and_season(mesh: &mut Mesh, photo: RgbImage, args: &Args) -> RgbImage {
     if args.night {
         mesh.turn_to_night();
     }
-    let photo = if args.winter {
+    if args.winter {
         mesh.turn_to_winter();
         photo::snow(&photo)
     } else {
         photo
-    };
-    write_outputs(&args, &place, &scene, mesh, &photo)
+    }
+}
+
+fn provenance(country: &dyn Country) -> Provenance {
+    Provenance {
+        country: country.code().to_string(),
+        coordinates: country.coordinates().to_string(),
+        credit: country.credit().to_string(),
+    }
 }
 
 fn or_nothing<T>(found: Result<Vec<T>>, warning: &str) -> Vec<T> {
@@ -184,14 +376,14 @@ fn report_relief(relief: &Relief) {
     );
 }
 
-fn add_landscape(
+fn landscape(
     country: &dyn Country,
-    mesh: &mut Mesh,
+    args: &Args,
     place: &Place,
     area: &Area,
-    radius: f64,
-    winter: bool,
-) {
+    origin: [f64; 3],
+) -> Option<Horizon> {
+    let radius = args.radius;
     println!("downloading the landscape {radius:.0} m around");
     let wide = Area::around(place.x, place.y, 2.0 * radius);
     let side = 4.0 * radius;
@@ -205,95 +397,18 @@ fn add_landscape(
     });
     match landscape {
         Ok((terrain, photo)) => {
-            let photo = if winter { photo::snow(&photo) } else { photo };
-            mesh.horizon = Some(mesh::horizon(&wide, &terrain, photo, area, mesh.origin));
-        }
-        Err(error) => println!("no landscape around: {error}"),
-    }
-}
-
-fn write_outputs(
-    args: &Args,
-    place: &Place,
-    scene: &[ColoredPoint],
-    mesh: Mesh,
-    photo: &RgbImage,
-) -> Result<()> {
-    let output = args
-        .output
-        .clone()
-        .unwrap_or_else(|| PathBuf::from("res").join(format!("{}.ply", file_name(&place.label))));
-    if let Some(folder) = output.parent() {
-        fs::create_dir_all(folder)?;
-    }
-    ply::write(&output, scene, &mesh.provenance.credit)?;
-
-    let stem = output.file_stem().unwrap_or_default().to_string_lossy();
-    let night = if args.night { "-night" } else { "" };
-    let winter = if args.winter { "-winter" } else { "" };
-    if args.tiles {
-        let folder = output.with_file_name(format!("{stem}{night}{winter}.tiles"));
-        let count = write_tiles(&folder, mesh, photo)?;
-        println!(
-            "wrote {} (points) and {count} tiles in {}",
-            output.display(),
-            folder.display()
-        );
-    } else {
-        let glb_output = output.with_file_name(format!("{stem}{night}{winter}.glb"));
-        glb::write(&glb_output, &mesh, photo)?;
-        println!(
-            "wrote {} (points) and {} (mesh)",
-            output.display(),
-            glb_output.display()
-        );
-    }
-    Ok(())
-}
-
-fn write_tiles(folder: &Path, mut mesh: Mesh, photo: &RgbImage) -> Result<usize> {
-    fs::create_dir_all(folder)?;
-    let mut listed = Vec::new();
-    for ([column, row], tile) in mesh.split(TILE_SIZE) {
-        let file = format!("tile_{column}_{row}.glb");
-        glb::write(&folder.join(&file), &tile, photo)?;
-        let center = [
-            (column as f32 + 0.5) * TILE_SIZE,
-            (row as f32 + 0.5) * TILE_SIZE,
-        ];
-        listed.push(serde_json::json!({ "file": file, "center": center, "size": TILE_SIZE }));
-    }
-    let horizon = match mesh.horizon.take() {
-        Some(horizon) => {
-            let landscape = Mesh {
-                horizon: Some(horizon),
-                origin: mesh.origin,
-                provenance: mesh.provenance.clone(),
-                night: mesh.night,
-                winter: mesh.winter,
-                ..Mesh::default()
+            let photo = if args.winter {
+                photo::snow(&photo)
+            } else {
+                photo
             };
-            glb::write(&folder.join("horizon.glb"), &landscape, photo)?;
-            serde_json::json!("horizon.glb")
+            Some(mesh::horizon(&wide, &terrain, photo, area, origin))
         }
-        None => serde_json::Value::Null,
-    };
-    let count = listed.len();
-    let manifest = serde_json::json!({
-        "tiles": listed,
-        "horizon": horizon,
-        "night": mesh.night,
-        "winter": mesh.winter,
-        "country": mesh.provenance.country,
-        "coordinates": mesh.provenance.coordinates,
-        "origin": [mesh.origin[0], mesh.origin[1]],
-        "lowest": mesh.origin[2],
-    });
-    fs::write(
-        folder.join("scene.json"),
-        serde_json::to_string_pretty(&manifest)?,
-    )?;
-    Ok(count)
+        Err(error) => {
+            println!("no landscape around: {error}");
+            None
+        }
+    }
 }
 
 fn file_name(label: &str) -> String {
@@ -308,6 +423,111 @@ fn file_name(label: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::country::testland::{self, Testland};
+
+    fn args(folder: &Path, tiles: bool) -> Args {
+        Args {
+            address: "testland square".to_string(),
+            country: "testland".to_string(),
+            radius: 60.0,
+            output: Some(folder.join("scene.ply")),
+            night: false,
+            winter: false,
+            no_horizon: false,
+            tiles,
+            tile_size: 50.0,
+        }
+    }
+
+    fn empty_folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("openscape-test-{name}"));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    fn glb_json(path: &Path) -> Value {
+        let bytes = fs::read(path).unwrap();
+        let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        serde_json::from_slice(&bytes[20..20 + length]).unwrap()
+    }
+
+    fn buildings_in(glb: &Value) -> usize {
+        glb["scenes"][0]["extras"]["buildings"]
+            .as_array()
+            .unwrap()
+            .len()
+    }
+
+    fn announced_points(ply: &Path) -> usize {
+        let bytes = fs::read(ply).unwrap();
+        let header = String::from_utf8_lossy(&bytes[..bytes.len().min(1000)]).into_owned();
+        header
+            .lines()
+            .find_map(|line| line.strip_prefix("element vertex "))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    fn testland_points() -> usize {
+        let area = Area::around(testland::CENTER[0], testland::CENTER[1], 60.0);
+        Testland.lidar(&area).unwrap().len()
+    }
+
+    #[test]
+    fn an_address_becomes_a_point_cloud_and_a_scene_with_every_building_and_the_landscape() {
+        let folder = empty_folder("scene");
+
+        run(&Testland, &args(&folder, false)).unwrap();
+
+        let glb = glb_json(&folder.join("scene.glb"));
+        assert_eq!(buildings_in(&glb), testland::building_count());
+        let nodes: Vec<&str> = glb["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| node["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(nodes, ["scene", "landscape"]);
+        assert_eq!(glb["asset"]["copyright"], "Testland open data");
+        assert_eq!(announced_points(&folder.join("scene.ply")), testland_points());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_scene_built_tile_by_tile_holds_every_building_and_every_point_exactly_once() {
+        let folder = empty_folder("tiles");
+
+        run(&Testland, &args(&folder, true)).unwrap();
+
+        let tiles_folder = folder.join("scene.tiles");
+        let manifest: Value =
+            serde_json::from_str(&fs::read_to_string(tiles_folder.join("scene.json")).unwrap())
+                .unwrap();
+        let tiles = manifest["tiles"].as_array().unwrap();
+        assert_eq!(tiles.len(), 9);
+        let buildings: usize = tiles
+            .iter()
+            .map(|tile| buildings_in(&glb_json(&tiles_folder.join(tile["file"].as_str().unwrap()))))
+            .sum();
+        assert_eq!(buildings, testland::building_count());
+        assert_eq!(manifest["horizon"], "horizon.glb");
+        assert!(tiles_folder.join("horizon.glb").exists());
+        assert_eq!(announced_points(&folder.join("scene.ply")), testland_points());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_tile_size_that_is_not_a_multiple_of_10_meters_is_refused() {
+        let folder = empty_folder("tile-size");
+        let mut args = args(&folder, true);
+        args.tile_size = 125.0;
+
+        assert!(run(&Testland, &args).is_err());
+        fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn the_result_file_is_named_after_the_address() {
