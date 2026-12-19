@@ -66,7 +66,7 @@ pub fn colorize(points: &[LidarPoint], photo: &RgbImage, area: &Area, relief: &R
             } else {
                 let facing = outward(&relief.top, x, y);
                 let light = sunlight(facing);
-                let color = relief.hidden_color(point.class).map(|channel| (channel * light).min(255.0).round() as u8);
+                let color = relief.hidden_color(point.class, x, y).map(|channel| (channel * light).min(255.0).round() as u8);
                 (color, facing.map_or([0.0, 0.0, 1.0], |[east, north]| [east as f32, north as f32, 0.0]))
             };
             ColoredPoint {
@@ -123,7 +123,7 @@ mod tests {
 
         let points = [LidarPoint { position: [1005.5, 2005.5, 150.0], class: 2 }];
 
-        let scene = colorize(&points, &photo, &area, &Relief::measure(&points, &photo, &area));
+        let scene = colorize(&points, &photo, &area, &Relief::measure(&points, &photo, &[], &area));
 
         assert_eq!(scene[0].color, [200, 80, 40]);
     }
@@ -137,7 +137,7 @@ mod tests {
             LidarPoint { position: [1000.0, 2000.0, 140.0], class: 2 },
         ];
 
-        let scene = colorize(&points, &photo, &area, &Relief::measure(&points, &photo, &area));
+        let scene = colorize(&points, &photo, &area, &Relief::measure(&points, &photo, &[], &area));
 
         assert_eq!(scene[0].position, [2.0, -3.0, 10.0]);
         assert_eq!(scene[1].position, [0.0, 0.0, 0.0]);
@@ -158,7 +158,7 @@ mod tests {
         }
         points.push(LidarPoint { position: [-0.1, 0.1, 4.0], class: 6 });
 
-        let scene = colorize(&points, &photo, &area, &Relief::measure(&points, &photo, &area));
+        let scene = colorize(&points, &photo, &area, &Relief::measure(&points, &photo, &[], &area));
 
         assert_eq!(scene[0].color, [255, 0, 0]);
         assert_ne!(scene[points.len() - 1].color, [255, 0, 0]);

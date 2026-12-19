@@ -70,7 +70,7 @@ pub fn build(relief: &Relief, area: &Area) -> Mesh {
             };
 
             if rise > 1.5 && !matches!(class, 3..=5) && !photo_shows_it {
-                let color = relief.facade.map(|channel| (channel * sunlight(facing) / 255.0).min(1.0) as f32);
+                let color = relief.facade_at(x, y).map(|channel| (channel * sunlight(facing) / 255.0).min(1.0) as f32);
                 let first = mesh.wall_positions.len() as u32;
                 for index in quad {
                     mesh.wall_positions.push(mesh.ground_positions[index]);
@@ -108,7 +108,7 @@ mod tests {
             }
         }
 
-        let mesh = build(&Relief::measure(&points, &photo, &area), &area);
+        let mesh = build(&Relief::measure(&points, &photo, &[], &area), &area);
 
         assert!(!mesh.wall_triangles.is_empty());
         assert!(mesh.wall_positions.iter().all(|position| position[0].abs() < 1.0));
@@ -134,7 +134,7 @@ mod tests {
             if (x - 2.0).abs() < 5.0 && y.abs() < 5.0 { Rgb([255, 255, 255]) } else { Rgb([0, 0, 0]) }
         });
 
-        let mesh = build(&Relief::measure(&points, &photo, &area), &area);
+        let mesh = build(&Relief::measure(&points, &photo, &[], &area), &area);
 
         assert!(mesh.wall_positions.iter().any(|position| position[0] > 4.0));
         assert!(mesh.wall_positions.iter().all(|position| position[0] > -4.0 || position[1].abs() > 4.0));

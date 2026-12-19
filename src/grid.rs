@@ -69,6 +69,23 @@ impl Grid {
         })
     }
 
+    pub fn cell_centers_between(&self, low: [f64; 2], high: [f64; 2]) -> impl Iterator<Item = (f64, f64)> + '_ {
+        let first = |value: f64, origin: f64| ((value - origin) / self.cell).floor().max(0.0) as usize;
+        let after = |value: f64, origin: f64, count: usize| {
+            (((value - origin) / self.cell).floor() + 1.0).clamp(0.0, count as f64) as usize
+        };
+        let columns = first(low[0], self.min_x)..after(high[0], self.min_x, self.columns);
+        let rows = first(low[1], self.min_y)..after(high[1], self.min_y, self.rows);
+        rows.flat_map(move |row| {
+            columns.clone().map(move |column| {
+                (
+                    self.min_x + (column as f64 + 0.5) * self.cell,
+                    self.min_y + (row as f64 + 0.5) * self.cell,
+                )
+            })
+        })
+    }
+
     pub fn cell_size(&self) -> f64 {
         self.cell
     }

@@ -7,13 +7,20 @@ pub struct Relief {
     pub top: Grid,
     pub top_class: Grid,
     pub photo_top: Grid,
+    pub buildings: Grid,
     pub facade: [f64; 3],
+    pub building_facades: Vec<Option<[f64; 3]>>,
     pub lean: [f64; 2],
     pub lowest: f64,
 }
 
 impl Relief {
-    pub fn measure(points: &[LidarPoint], photo: &RgbImage, area: &Area) -> Self {
+    pub fn measure(
+        points: &[LidarPoint],
+        photo: &RgbImage,
+        building_outlines: &[Vec<Vec<[f64; 2]>>],
+        area: &Area,
+    ) -> Self {
         let lowest = points.iter().map(|point| point.position[2]).fold(f64::INFINITY, f64::min);
         let mut ground = Grid::new(area, 10.0);
         let mut top = Grid::new(area, 0.5);
@@ -39,7 +46,9 @@ impl Relief {
             top,
             top_class,
             photo_top: Grid::new(area, 0.5),
+            buildings: building_grid(building_outlines, area),
             facade: [200.0, 188.0, 168.0],
+            building_facades: vec![None; building_outlines.len()],
             lean,
             lowest,
         };
@@ -48,23 +57,32 @@ impl Relief {
             relief.photo_top.raise(x, y, point.position[2]);
         }
 
-        let facade_samples: Vec<[u8; 3]> = points
+        let facade_samples: Vec<(Option<usize>, [u8; 3])> = points
             .iter()
             .filter(|point| {
                 let [x, y, z] = point.position;
                 point.class == 6 && z < relief.top.at(x, y) - 1.5 && relief.seen_on_photo(point.position, 0.5)
             })
             .map(|point| {
-                let [x, y] = relief.on_photo(point.position);
-                photo_color(photo, area, x, y)
+                let [x, y, _] = point.position;
+                let [photo_x, photo_y] = relief.on_photo(point.position);
+                (relief.building_at(x, y), photo_color(photo, area, photo_x, photo_y))
             })
             .collect();
-        if facade_samples.len() >= 100 {
-            let count = facade_samples.len() as f64;
-            relief.facade = [0, 1, 2].map(|channel| {
-                facade_samples.iter().map(|sample| sample[channel] as f64).sum::<f64>() / count
-            });
+        let colors: Vec<[u8; 3]> = facade_samples.iter().map(|&(_, color)| color).collect();
+        if colors.len() >= 100 {
+            relief.facade = median(&colors);
         }
+        let mut per_building = vec![Vec::new(); building_outlines.len()];
+        for (building, color) in facade_samples {
+            if let Some(building) = building {
+                per_building[building].push(color);
+            }
+        }
+        relief.building_facades = per_building
+            .iter()
+            .map(|colors| (colors.len() >= 30).then(|| median(colors)))
+            .collect();
         relief
     }
 
@@ -79,13 +97,65 @@ impl Relief {
         highest.is_nan() || position[2] >= highest - tolerance
     }
 
-    pub fn hidden_color(&self, class: u8) -> [f64; 3] {
+    pub fn building_at(&self, x: f64, y: f64) -> Option<usize> {
+        let step = self.buildings.cell_size();
+        [(0.0, 0.0), (step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step)]
+            .iter()
+            .map(|(dx, dy)| self.buildings.at(x + dx, y + dy))
+            .find(|building| !building.is_nan())
+            .map(|building| building as usize)
+    }
+
+    pub fn facade_at(&self, x: f64, y: f64) -> [f64; 3] {
+        self.building_at(x, y)
+            .and_then(|building| self.building_facades[building])
+            .unwrap_or(self.facade)
+    }
+
+    pub fn hidden_color(&self, class: u8, x: f64, y: f64) -> [f64; 3] {
         match class {
             3..=5 => [70.0, 95.0, 55.0],
             2 | 9 | 17 => [125.0, 122.0, 115.0],
-            _ => self.facade,
+            _ => self.facade_at(x, y),
         }
     }
+}
+
+fn median(colors: &[[u8; 3]]) -> [f64; 3] {
+    [0, 1, 2].map(|channel| {
+        let mut values: Vec<u8> = colors.iter().map(|color| color[channel]).collect();
+        values.sort_unstable();
+        values[values.len() / 2] as f64
+    })
+}
+
+fn building_grid(building_outlines: &[Vec<Vec<[f64; 2]>>], area: &Area) -> Grid {
+    let mut grid = Grid::new(area, 0.5);
+    for (building, rings) in building_outlines.iter().enumerate() {
+        let corners = rings.iter().flatten();
+        let low = corners.clone().fold([f64::INFINITY; 2], |low, p| [low[0].min(p[0]), low[1].min(p[1])]);
+        let high = corners.fold([f64::NEG_INFINITY; 2], |high, p| [high[0].max(p[0]), high[1].max(p[1])]);
+        let inside: Vec<(f64, f64)> = grid
+            .cell_centers_between(low, high)
+            .filter(|&(x, y)| encloses(rings, x, y))
+            .collect();
+        for (x, y) in inside {
+            grid.set(x, y, building as f64);
+        }
+    }
+    grid
+}
+
+fn encloses(rings: &[Vec<[f64; 2]>], x: f64, y: f64) -> bool {
+    let mut inside = false;
+    for ring in rings {
+        for (a, b) in ring.iter().zip(ring.iter().skip(1)) {
+            if (a[1] > y) != (b[1] > y) && x < a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+                inside = !inside;
+            }
+        }
+    }
+    inside
 }
 
 fn estimate_lean(top: &Grid, ground: &Grid, photo: &RgbImage, area: &Area) -> [f64; 2] {
@@ -158,6 +228,19 @@ fn edge_strength(photo: &RgbImage) -> Vec<f64> {
 mod tests {
     use super::*;
     use image::Rgb;
+
+    #[test]
+    fn the_cells_of_a_building_belong_to_it_but_not_its_courtyard() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let outer = vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0], [-10.0, -10.0]];
+        let courtyard = vec![[-3.0, -3.0], [3.0, -3.0], [3.0, 3.0], [-3.0, 3.0], [-3.0, -3.0]];
+
+        let grid = building_grid(&[vec![outer, courtyard]], &area);
+
+        assert_eq!(grid.at(7.0, 7.0), 0.0);
+        assert!(grid.at(0.0, 0.0).is_nan());
+        assert!(grid.at(15.0, 0.0).is_nan());
+    }
 
     #[test]
     fn a_roof_leaning_on_the_photo_is_measured_from_its_edges() {

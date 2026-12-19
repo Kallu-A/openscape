@@ -61,6 +61,47 @@ pub fn lidar_tiles(area: &Area) -> Result<Vec<String>, Box<dyn Error>> {
         .collect())
 }
 
+pub fn building_outlines(area: &Area) -> Result<Vec<Vec<Vec<[f64; 2]>>>, Box<dyn Error>> {
+    let bbox = format!(
+        "{},{},{},{},urn:ogc:def:crs:EPSG::2154",
+        area.min_x, area.min_y, area.max_x, area.max_y
+    );
+    let mut response = call(|| {
+        ureq::get("https://data.geopf.fr/wfs/ows")
+            .query("SERVICE", "WFS")
+            .query("VERSION", "2.0.0")
+            .query("REQUEST", "GetFeature")
+            .query("TYPENAMES", "BDTOPO_V3:batiment")
+            .query("OUTPUTFORMAT", "application/json")
+            .query("SRSNAME", "EPSG:2154")
+            .query("BBOX", &bbox)
+            .query("PROPERTYNAME", "geometrie")
+            .query("COUNT", "10000")
+            .call()
+    })?;
+    let text = response.body_mut().with_config().limit(u64::MAX).read_to_string()?;
+    let body: Value = serde_json::from_str(&text)?;
+    let features = body["features"].as_array().ok_or("unexpected answer from the BD TOPO building index")?;
+    Ok(features
+        .iter()
+        .map(|feature| {
+            feature["geometry"]["coordinates"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_array)
+                .flatten()
+                .filter_map(Value::as_array)
+                .map(|ring| {
+                    ring.iter()
+                        .filter_map(|point| Some([point[0].as_f64()?, point[1].as_f64()?]))
+                        .collect::<Vec<[f64; 2]>>()
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect())
+}
+
 pub fn aerial_photo(area: &Area) -> Result<AerialPhoto, Box<dyn Error>> {
     let side = ((area.max_x - area.min_x) / 0.2).round().clamp(1.0, 5000.0) as u32;
     let bbox = format!("{},{},{},{}", area.min_x, area.min_y, area.max_x, area.max_y);
