@@ -1,12 +1,12 @@
-# lidar-scene
+# openscape
 
-Type a French address, get a colored 3D scene of the place, in Rust, from open data only.
+Type an address, get a textured 3D scene of the place, in Rust, from open data only: the airborne laser scan for the shapes, the aerial photo for the colors, the building database for the facades. It covers France today, from IGN data; the sources are meant to become pluggable, one country at a time.
 
 ```sh
-lidar-scene "place du capitole toulouse" --radius 100
-lidar-scene "place du capitole toulouse" --radius 100 --night
-lidar-scene "place du capitole toulouse" --radius 100 --winter
-lidar-scene "place du capitole toulouse" --radius 500 --tiles --no-horizon
+openscape "place du capitole toulouse" --radius 100
+openscape "place du capitole toulouse" --radius 100 --night
+openscape "place du capitole toulouse" --radius 100 --winter
+openscape "place du capitole toulouse" --radius 500 --tiles --no-horizon
 ```
 
 `--night` and `--winter` can go together; `--no-horizon` leaves out the landscape around; `--tiles` writes the scene as 200 m tiles plus a `scene.json` the viewer loads progressively, nearest first, instead of one GLB.
@@ -43,15 +43,33 @@ No API key, no account. Everything after the download runs on your machine.
 
 ## Requirements
 
-- Rust 1.95 or later.
-- Network access, to the `data.geopf.fr` services.
-- For the full detail, a place covered by LiDAR HD: most of mainland France by now, see the coverage on the [LiDAR HD page](https://geoservices.ign.fr/lidarhd). Elsewhere the scene falls back to the terrain model and BD TOPO heights.
+Only two things: [Rust](https://www.rust-lang.org/tools/install) 1.95 or later, and an internet connection to reach the open data services (`data.geopf.fr` for France). No API key, no account, no GIS software, no database.
+
+```sh
+git clone https://github.com/Kallu-A/openscape
+cd openscape
+cargo run --release -- "place du capitole toulouse"
+```
+
+Build with `--release`: the debug build is many times slower on the roof fitting and the photo work. For the full detail the place should be covered by LiDAR HD, most of mainland France by now (see the [LiDAR HD page](https://geoservices.ign.fr/lidarhd)); elsewhere the scene falls back to the terrain model and BD TOPO heights. The viewer only needs a recent browser with WebGL 2.
+
+## Troubleshooting
+
+- **`no French address matches`**: the geocoder found nothing. Add the town or the postcode, or name a place ("mairie de Vannes").
+- **`LiDAR HD does not cover this place yet`**: not an error; the scene is built from the terrain model and BD TOPO heights, with flat roofs. Check the coverage map, it grows every few months.
+- **An HTTP 429 or 5xx error**: the IGN services are busy or down. Each request is retried four times with a growing pause; if it still fails, try again later (the [Géoplateforme status page](https://geoservices.ign.fr/actualites) announces outages).
+- **`no building outlines`, `no water outlines`, `no landscape around`**: that one source did not answer; the scene is still written without it.
+- **The run is slow or runs out of memory**: points and photo grow with the square of the radius (about 1.4 million points for `--radius 100` in a city center, 12 million for `--radius 300`). Lower `--radius`, add `--no-horizon`, and build with `--release`.
+- **The GLB is too heavy for the viewer**: use `--tiles`, which writes 200 m tiles the viewer loads one after the other, nearest first.
+- **The viewer stays empty**: it loads Three.js from a CDN, so it needs network access; open the browser console (F12) for the error. For `?src=`, serve the folder with `python -m http.server`, since browsers refuse to load local files from a page opened as `file://`.
+- **Another glTF viewer refuses the GLB**: it must support `KHR_mesh_quantization`, `KHR_texture_transform` and `KHR_materials_unlit`, as Three.js, Blender, Godot and glTFast do.
 
 ## Layout
 
 ```text
-src/main.rs           command line
+src/main.rs           command line, the steps from address to files
 src/geoplateforme.rs  IGN services: geocoder, LiDAR tile index, aerial photo, terrain model, building, water and vegetation outlines
+src/geometry.rs       rings: bounds, point in polygon, repeatable noise
 src/range_reader.rs   reads a remote file piece by piece with HTTP range requests
 src/scene.rs          LiDAR points inside the square, colored with the photo or by class
 src/stand_in.rs       stand-in points where LiDAR HD is missing: terrain, BD TOPO buildings and woods
@@ -83,4 +101,6 @@ The LiDAR tiles and the photo tiles download in parallel, and the heavy steps (r
 
 ## License
 
-Code: MIT or Apache-2.0, at your option. Data: IGN, Licence Ouverte 2.0.
+The code is dual-licensed under the [MIT License](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), at your option, as is usual for Rust projects. Unless you say otherwise, any contribution you submit is dual-licensed the same way, with no additional terms.
+
+The scenes it writes are made from IGN data (LiDAR HD, RGE ALTI, BD ORTHO, BD TOPO) published under the [Licence Ouverte 2.0](https://www.etalab.gouv.fr/licence-ouverte-open-licence/): you may use, share and sell them, as long as you credit "IGN" and the date of the data. The GLB files carry that credit in their `asset.copyright` field.

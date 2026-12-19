@@ -10,7 +10,7 @@ pub struct RangeReader {
 }
 
 impl RangeReader {
-    pub fn open(url: &str) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn open(url: &str) -> crate::Result<Self> {
         let response = call(|| ureq::head(url).call())?;
         let length = response
             .headers()

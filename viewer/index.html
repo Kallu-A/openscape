@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>lidar-scene viewer</title>
+<title>openscape viewer</title>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #111; color: #eee; font: 14px/1.45 system-ui, sans-serif; }
   canvas { display: block; }
@@ -27,7 +27,7 @@
 </head>
 <body>
 <div id="panel">
-  <h1>lidar-scene viewer</h1>
+  <h1>openscape viewer</h1>
   <label class="button">Open a .glb<input id="file" type="file" accept=".glb,.json" multiple hidden></label>
   <label class="button">Open a folder<input id="folder" type="file" webkitdirectory hidden></label>
   <form id="search">
@@ -39,7 +39,7 @@
   <button id="measure" disabled>Measure (M)</button>
   <button id="haze" disabled>Haze</button>
   <button id="edge" disabled class="active">Detail edge</button>
-  <p id="status">Drop a GLB made by lidar-scene, or a tiles folder with its scene.json, anywhere.</p>
+  <p id="status">Drop a GLB made by openscape, or a tiles folder with its scene.json, anywhere.</p>
   <p id="help" hidden>Drag to turn, scroll to zoom, right-drag to pan, click a building for its details.
     Walk: W A S D or arrows, Shift to run, the mouse to look around, Esc to stop.
     Measure: click two points.</p>

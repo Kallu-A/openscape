@@ -1,21 +1,27 @@
+use crate::geometry::{bounds, encloses, noise};
 use crate::geoplateforme::{Building, Vegetation};
-use crate::grid::Grid;
-use crate::relief::encloses;
+use crate::grid::{FINE_CELL, Grid};
 use crate::scene::{Area, LidarPoint};
 
-const STEP: f64 = 0.5;
+const STEP: f64 = FINE_CELL;
 const TREE_SPACING: f64 = 7.0;
+const METERS_PER_FLOOR: f64 = 3.0;
+const UNKNOWN_HEIGHT: f64 = 6.0;
+const LOWEST_BUILDING: f64 = 2.5;
 
 pub fn points(area: &Area, terrain: &Grid, buildings: &[Building], vegetation: &[Vegetation]) -> Vec<LidarPoint> {
     let mut roofs = Grid::new(area, STEP);
     for building in buildings {
         let corners = building.rings.iter().flatten();
-        let Some(base) = corners.clone().map(|&[x, y]| terrain.at(x, y)).filter(|z| !z.is_nan()).reduce(f64::min) else {
+        let Some(base) = corners.map(|&[x, y]| terrain.at(x, y)).filter(|z| !z.is_nan()).reduce(f64::min) else {
             continue;
         };
-        let height = building.height.or(building.floors.map(|floors| floors * 3.0)).unwrap_or(6.0).max(2.5);
-        let low = corners.clone().fold([f64::INFINITY; 2], |low, p| [low[0].min(p[0]), low[1].min(p[1])]);
-        let high = corners.fold([f64::NEG_INFINITY; 2], |high, p| [high[0].max(p[0]), high[1].max(p[1])]);
+        let height = building
+            .height
+            .or(building.floors.map(|floors| floors * METERS_PER_FLOOR))
+            .unwrap_or(UNKNOWN_HEIGHT)
+            .max(LOWEST_BUILDING);
+        let (low, high) = bounds(&building.rings);
         let inside: Vec<(f64, f64)> = roofs
             .cell_centers_between(low, high)
             .filter(|&(x, y)| encloses(&building.rings, x, y))
@@ -35,14 +41,12 @@ pub fn points(area: &Area, terrain: &Grid, buildings: &[Building], vegetation: &
 
     for zone in vegetation.iter().filter(|zone| !matches!(zone.nature.as_str(), "Haie" | "Vigne" | "Lande ligneuse")) {
         let conifers = zone.nature.contains("conifères");
-        let corners = zone.rings.iter().flatten();
-        let low = corners.clone().fold([f64::INFINITY; 2], |low, p| [low[0].min(p[0]), low[1].min(p[1])]);
-        let high = corners.fold([f64::NEG_INFINITY; 2], |high, p| [high[0].max(p[0]), high[1].max(p[1])]);
+        let (low, high) = bounds(&zone.rings);
         let mut x = (low[0] / TREE_SPACING).floor() * TREE_SPACING;
         while x <= high[0] {
             let mut y = (low[1] / TREE_SPACING).floor() * TREE_SPACING;
             while y <= high[1] {
-                let chance = |salt: f64| ((x * 12.9898 + y * 78.233 + salt).sin() * 43758.5453).fract().abs();
+                let chance = |salt: f64| noise(x, y, salt);
                 let tree_x = x + (chance(1.0) - 0.5) * TREE_SPACING * 0.6;
                 let tree_y = y + (chance(2.0) - 0.5) * TREE_SPACING * 0.6;
                 let inside_area = tree_x > area.min_x && tree_x < area.max_x && tree_y > area.min_y && tree_y < area.max_y;

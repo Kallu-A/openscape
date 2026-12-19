@@ -1,5 +1,7 @@
 use crate::scene::Area;
 
+pub const FINE_CELL: f64 = 0.5;
+
 pub struct Grid {
     min_x: f64,
     min_y: f64,
@@ -103,29 +105,35 @@ impl Grid {
             self.values.fill(fallback);
             return;
         }
-        while self.values.iter().any(|value| value.is_nan()) {
-            let previous = self.values.clone();
-            for row in 0..self.rows {
-                for column in 0..self.columns {
-                    if !previous[row * self.columns + column].is_nan() {
-                        continue;
-                    }
-                    let mut sum = 0.0;
-                    let mut count = 0;
-                    for neighbor_row in row.saturating_sub(1)..(row + 2).min(self.rows) {
-                        for neighbor_column in column.saturating_sub(1)..(column + 2).min(self.columns) {
-                            let value = previous[neighbor_row * self.columns + neighbor_column];
-                            if !value.is_nan() {
-                                sum += value;
-                                count += 1;
-                            }
-                        }
-                    }
-                    if count > 0 {
-                        self.values[row * self.columns + column] = sum / count as f64;
-                    }
-                }
+        let (columns, rows) = (self.columns, self.rows);
+        let around = move |index: usize| {
+            let (row, column) = (index / columns, index % columns);
+            (row.saturating_sub(1)..(row + 2).min(rows)).flat_map(move |neighbor_row| {
+                (column.saturating_sub(1)..(column + 2).min(columns)).map(move |neighbor_column| neighbor_row * columns + neighbor_column)
+            })
+        };
+        let mut edge: Vec<usize> = (0..self.values.len())
+            .filter(|&index| self.values[index].is_nan() && around(index).any(|neighbor| !self.values[neighbor].is_nan()))
+            .collect();
+        while !edge.is_empty() {
+            let filled: Vec<f64> = edge
+                .iter()
+                .map(|&index| {
+                    let (sum, count) = around(index)
+                        .map(|neighbor| self.values[neighbor])
+                        .filter(|value| !value.is_nan())
+                        .fold((0.0, 0), |(sum, count), value| (sum + value, count + 1));
+                    sum / count as f64
+                })
+                .collect();
+            for (&index, value) in edge.iter().zip(filled) {
+                self.values[index] = value;
             }
+            let mut next: Vec<usize> =
+                edge.iter().flat_map(|&index| around(index)).filter(|&neighbor| self.values[neighbor].is_nan()).collect();
+            next.sort_unstable();
+            next.dedup();
+            edge = next;
         }
     }
 }
@@ -143,6 +151,17 @@ mod tests {
         grid.fill_holes(0.0);
 
         assert_eq!(grid.at(0.0, 0.5), 15.0);
+    }
+
+    #[test]
+    fn a_wide_hole_fills_ring_by_ring_from_its_edge() {
+        let mut grid = Grid::new(&Area::around(0.0, 0.0, 3.5), 1.0);
+        grid.set(-3.5, 0.5, 10.0);
+
+        grid.fill_holes(0.0);
+
+        assert_eq!(grid.at(0.5, 0.5), 10.0);
+        assert!(grid.at(3.5, 3.5) == 10.0);
     }
 
     #[test]

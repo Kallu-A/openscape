@@ -1,11 +1,14 @@
 [package]
-name = "lidar-scene"
-description = "Turns a French address into a colored 3D scene from IGN open data (LiDAR HD and aerial photo)"
+name = "openscape"
+description = "Turns an address into a textured 3D scene of the place from open geographic data (LiDAR, aerial photo, buildings)"
 edition = "2024"
 rust-version = "1.95"
 version = "0.1.0"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/Kallu-A/lidar-scene"
+repository = "https://github.com/Kallu-A/openscape"
+readme = "README.md"
+keywords = ["lidar", "3d", "gis", "gltf", "open-data"]
+categories = ["command-line-utilities", "science::geo"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }

@@ -4,7 +4,6 @@ use crate::relief::Relief;
 use copc_rs::{Bounds, BoundsSelection, CopcReader, LodSelection, Vector};
 use image::RgbImage;
 use rayon::prelude::*;
-use std::error::Error;
 
 pub struct Area {
     pub min_x: f64,
@@ -35,7 +34,7 @@ pub struct ColoredPoint {
     pub color: [u8; 3],
 }
 
-pub fn read_points(url: &str, area: &Area) -> Result<Vec<LidarPoint>, Box<dyn Error>> {
+pub fn read_points(url: &str, area: &Area) -> crate::Result<Vec<LidarPoint>> {
     let mut reader = CopcReader::new(RangeReader::open(url)?)?;
     let tile = reader.header().bounds();
     let bounds = Bounds {

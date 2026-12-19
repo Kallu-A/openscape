@@ -1,4 +1,5 @@
 use crate::facades::{Look, Material, Openings, Style};
+use crate::geometry::noise;
 use crate::geoplateforme::Building;
 use crate::grid::Grid;
 use crate::outlines::Outlines;
@@ -761,7 +762,7 @@ fn add_tree(mesh: &mut Mesh, tree: &Tree, crown_color: [f64; 3], origin: [f64; 3
     }
     let first = mesh.painted_positions.len() as u32;
 
-    let chance = ((tree.x * 12.9898 + tree.y * 78.233).sin() * 43758.5453).fract().abs();
+    let chance = noise(tree.x, tree.y, 0.0);
     let side_lobes = if radius < 2.0 || chance < 0.4 {
         0
     } else if chance < 0.75 {

@@ -1,6 +1,7 @@
 use crate::facades::Style;
+use crate::geometry::{Ring, bounds, encloses};
 use crate::geoplateforme::Building;
-use crate::grid::Grid;
+use crate::grid::{FINE_CELL, Grid};
 use crate::roofs::{self, Chimney};
 use crate::scene::{Area, LidarPoint, photo_color};
 use image::{RgbImage, imageops};
@@ -40,10 +41,10 @@ impl Relief {
     ) -> Self {
         let lowest = points.iter().map(|point| point.position[2]).fold(f64::INFINITY, f64::min);
         let mut ground = Grid::new(area, 10.0);
-        let mut top = Grid::new(area, 0.5);
-        let mut surface = Grid::new(area, 0.5);
-        let mut crowns = Grid::new(area, 0.5);
-        let mut bridges = Grid::new(area, 0.5);
+        let mut top = Grid::new(area, FINE_CELL);
+        let mut surface = Grid::new(area, FINE_CELL);
+        let mut crowns = Grid::new(area, FINE_CELL);
+        let mut bridges = Grid::new(area, FINE_CELL);
         for point in points {
             let [x, y, z] = point.position;
             if point.class == 2 {
@@ -72,10 +73,10 @@ impl Relief {
             top,
             surface,
             crowns,
-            photo_top: Grid::new(area, 0.5),
+            photo_top: Grid::new(area, FINE_CELL),
             buildings: building_cells,
             bridges,
-            water: Grid::new(area, 0.5),
+            water: Grid::new(area, FINE_CELL),
             chimneys,
             lamps,
             facade: [200.0, 188.0, 168.0],
@@ -136,11 +137,9 @@ impl Relief {
         relief
     }
 
-    pub fn lay_water(&mut self, water: &[Vec<Vec<[f64; 2]>>]) {
+    pub fn lay_water(&mut self, water: &[Vec<Ring>]) {
         for rings in water {
-            let corners = rings.iter().flatten();
-            let low = corners.clone().fold([f64::INFINITY; 2], |low, p| [low[0].min(p[0]), low[1].min(p[1])]);
-            let high = corners.fold([f64::NEG_INFINITY; 2], |high, p| [high[0].max(p[0]), high[1].max(p[1])]);
+            let (low, high) = bounds(rings);
             let open: Vec<(f64, f64)> = self
                 .surface
                 .cell_centers_between(low, high)
@@ -203,12 +202,10 @@ pub fn median(colors: &[[u8; 3]]) -> [f64; 3] {
 }
 
 fn building_grid(buildings: &[Building], area: &Area) -> Grid {
-    let mut grid = Grid::new(area, 0.5);
+    let mut grid = Grid::new(area, FINE_CELL);
     for (index, building) in buildings.iter().enumerate() {
         let rings = &building.rings;
-        let corners = rings.iter().flatten();
-        let low = corners.clone().fold([f64::INFINITY; 2], |low, p| [low[0].min(p[0]), low[1].min(p[1])]);
-        let high = corners.fold([f64::NEG_INFINITY; 2], |high, p| [high[0].max(p[0]), high[1].max(p[1])]);
+        let (low, high) = bounds(rings);
         let inside: Vec<(f64, f64)> = grid
             .cell_centers_between(low, high)
             .filter(|&(x, y)| encloses(rings, x, y))
@@ -296,18 +293,6 @@ fn cut_to_outlines(surface: &mut Grid, buildings: &Grid) {
     for (x, y, z) in changes {
         surface.set(x, y, z);
     }
-}
-
-pub fn encloses(rings: &[Vec<[f64; 2]>], x: f64, y: f64) -> bool {
-    let mut inside = false;
-    for ring in rings {
-        for (a, b) in ring.iter().zip(ring.iter().skip(1)) {
-            if (a[1] > y) != (b[1] > y) && x < a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
-                inside = !inside;
-            }
-        }
-    }
-    inside
 }
 
 fn estimate_lean(top: &Grid, ground: &Grid, photo: &RgbImage, area: &Area) -> [f64; 2] {
