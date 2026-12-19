@@ -1,3 +1,5 @@
+use crate::facades::{Look, Style};
+use crate::geoplateforme::Building;
 use crate::outlines::Outlines;
 use crate::relief::{Relief, median};
 use crate::scene::{Area, photo_color, sunlight};
@@ -12,9 +14,18 @@ pub struct Mesh {
     pub painted_positions: Vec<[f32; 3]>,
     pub painted_colors: Vec<[f32; 3]>,
     pub painted_triangles: Vec<[u32; 3]>,
+    pub facades: Vec<FacadeSurface>,
 }
 
-pub fn build(relief: &Relief, photo: &RgbImage, building_outlines: &[Vec<Vec<[f64; 2]>>], area: &Area) -> Mesh {
+pub struct FacadeSurface {
+    pub look: Look,
+    pub positions: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub colors: Vec<[f32; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &Area) -> Mesh {
     let surface = &relief.surface;
     let columns = surface.columns();
     let origin = [(area.min_x + area.max_x) / 2.0, (area.min_y + area.max_y) / 2.0, relief.lowest];
@@ -22,7 +33,20 @@ pub fn build(relief: &Relief, photo: &RgbImage, building_outlines: &[Vec<Vec<[f6
     let lean = relief.lean[0].hypot(relief.lean[1]);
     let toward_plane = (lean >= 0.15).then(|| [-relief.lean[0] / lean, -relief.lean[1] / lean]);
 
-    let outlines = Outlines::new(building_outlines);
+    let outlines = Outlines::new(buildings);
+    let styles: Vec<Style> = buildings.iter().map(|building| Style::of(Some(building))).collect();
+    let bases: Vec<f64> = buildings
+        .iter()
+        .map(|building| {
+            building
+                .rings
+                .iter()
+                .flatten()
+                .map(|&[x, y]| relief.ground.at(x, y))
+                .filter(|height| !height.is_nan())
+                .fold(f64::INFINITY, f64::min)
+        })
+        .collect();
     let placed: Vec<[f64; 3]> = corners
         .iter()
         .map(|&[x, y, z]| {
@@ -50,6 +74,7 @@ pub fn build(relief: &Relief, photo: &RgbImage, building_outlines: &[Vec<Vec<[f6
         painted_positions: Vec::new(),
         painted_colors: Vec::new(),
         painted_triangles: Vec::new(),
+        facades: Vec::new(),
     };
     for row in 0..surface.rows() - 1 {
         for column in 0..columns - 1 {
@@ -63,7 +88,7 @@ pub fn build(relief: &Relief, photo: &RgbImage, building_outlines: &[Vec<Vec<[f6
             let highest = (0..4).max_by(|&a, &b| heights[a].total_cmp(&heights[b])).unwrap_or(0);
             let rise = heights[highest] - heights.iter().copied().fold(f64::INFINITY, f64::min);
 
-            let wall_color = if rise > 1.5 {
+            let wall = if rise > 1.5 {
                 let [x, y, _] = corners[quad[highest]];
                 let middle = [0, 1, 2].map(|axis| quad.iter().map(|&index| corners[index][axis]).sum::<f64>() / 4.0);
                 let east = surface.at(middle[0] + 1.5, middle[1]) - surface.at(middle[0] - 1.5, middle[1]);
@@ -77,19 +102,43 @@ pub fn build(relief: &Relief, photo: &RgbImage, building_outlines: &[Vec<Vec<[f6
                     }
                     _ => false,
                 };
-                (!photo_shows_it).then(|| relief.facade_at(x, y).map(|channel| channel * sunlight(facing)))
+                (!photo_shows_it).then_some(([x, y], middle, facing))
             } else {
                 None
             };
 
-            if let Some(color) = wall_color {
-                let first = mesh.painted_positions.len() as u32;
+            if let Some(([x, y], middle, facing)) = wall {
+                let building = relief.building_at(x, y);
+                let default_style = Style::of(None);
+                let style = building.map_or(&default_style, |index| &styles[index]);
+                let base = building
+                    .map(|index| bases[index])
+                    .filter(|base| base.is_finite())
+                    .unwrap_or_else(|| relief.ground.at(middle[0], middle[1]));
+                let color = relief.facade_at(x, y).map(|channel| channel * sunlight(facing));
+                let (start, along) = match outlines.edge_near([middle[0], middle[1]]) {
+                    Some([a, b]) if (b[0] - a[0]).hypot(b[1] - a[1]) > 0.0 => {
+                        let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+                        (a, [(b[0] - a[0]) / length, (b[1] - a[1]) / length])
+                    }
+                    _ => ([0.0, 0.0], facing.map_or([1.0, 0.0], |[east, north]| [-north, east])),
+                };
+
+                let facade = facade_surface(&mut mesh.facades, style.look);
+                let first = facade.positions.len() as u32;
                 for index in quad {
-                    let position = mesh.ground_positions[index];
-                    paint(&mut mesh, position, color);
+                    let [px, py, pz] = placed[index];
+                    let above = pz - base;
+                    let occlusion = 0.7 + 0.3 * (above / 8.0).clamp(0.0, 1.0);
+                    facade.positions.push(mesh.ground_positions[index]);
+                    facade.uvs.push([
+                        (((px - start[0]) * along[0] + (py - start[1]) * along[1]) / 3.0) as f32,
+                        (-above / style.floor_height) as f32,
+                    ]);
+                    facade.colors.push(color.map(|channel| (channel * occlusion / 255.0).clamp(0.0, 1.0) as f32));
                 }
-                mesh.painted_triangles.push([first, first + 1, first + 2]);
-                mesh.painted_triangles.push([first, first + 2, first + 3]);
+                facade.triangles.push([first, first + 1, first + 2]);
+                facade.triangles.push([first, first + 2, first + 3]);
             } else {
                 let [a, b, c, d] = quad.map(|index| index as u32);
                 mesh.ground_triangles.push([a, b, c]);
@@ -108,6 +157,23 @@ pub fn build(relief: &Relief, photo: &RgbImage, building_outlines: &[Vec<Vec<[f6
         add_tree(&mut mesh, &tree, median(&samples), origin);
     }
     mesh
+}
+
+fn facade_surface(facades: &mut Vec<FacadeSurface>, look: Look) -> &mut FacadeSurface {
+    let index = match facades.iter().position(|facade| facade.look == look) {
+        Some(index) => index,
+        None => {
+            facades.push(FacadeSurface {
+                look,
+                positions: Vec::new(),
+                uvs: Vec::new(),
+                colors: Vec::new(),
+                triangles: Vec::new(),
+            });
+            facades.len() - 1
+        }
+    };
+    &mut facades[index]
 }
 
 fn local([x, y, z]: [f64; 3], origin: [f64; 3]) -> [f32; 3] {
@@ -186,6 +252,10 @@ mod tests {
     use crate::scene::LidarPoint;
     use image::Rgb;
 
+    fn walls(mesh: &Mesh) -> Vec<[f32; 3]> {
+        mesh.facades.iter().flat_map(|facade| facade.positions.iter().copied()).collect()
+    }
+
     #[test]
     fn a_building_edge_becomes_a_facade_wall_while_roofs_and_ground_keep_the_photo() {
         let area = Area::around(0.0, 0.0, 10.0);
@@ -202,9 +272,9 @@ mod tests {
 
         let mesh = build(&Relief::measure(&points, &photo, &[], &area), &photo, &[], &area);
 
-        assert!(!mesh.painted_triangles.is_empty());
-        assert!(mesh.painted_positions.iter().all(|position| position[0].abs() < 1.0));
-        assert!(mesh.ground_triangles.len() > 10 * mesh.painted_triangles.len());
+        assert!(!walls(&mesh).is_empty());
+        assert!(walls(&mesh).iter().all(|position| position[0].abs() < 1.0));
+        assert!(mesh.ground_triangles.len() > 5 * walls(&mesh).len());
     }
 
     #[test]
@@ -228,8 +298,8 @@ mod tests {
 
         let mesh = build(&Relief::measure(&points, &photo, &[], &area), &photo, &[], &area);
 
-        assert!(mesh.painted_positions.iter().any(|position| position[0] > 4.0));
-        assert!(mesh.painted_positions.iter().all(|position| position[0] > -4.0 || position[1].abs() > 3.0));
+        assert!(walls(&mesh).iter().any(|position| position[0] > 4.0));
+        assert!(walls(&mesh).iter().all(|position| position[0] > -4.0 || position[1].abs() > 3.0));
     }
 
     #[test]
@@ -250,12 +320,12 @@ mod tests {
             }
         }
         let photo = RgbImage::from_pixel(160, 160, Rgb([200, 200, 200]));
-        let outlines = [outline];
+        let buildings = [Building { rings: outline, ..Building::default() }];
 
-        let mesh = build(&Relief::measure(&points, &photo, &outlines, &area), &photo, &outlines, &area);
+        let mesh = build(&Relief::measure(&points, &photo, &buildings, &area), &photo, &buildings, &area);
 
-        assert!(!mesh.painted_positions.is_empty());
-        assert!(mesh.painted_positions.iter().all(|position| {
+        assert!(!walls(&mesh).is_empty());
+        assert!(walls(&mesh).iter().all(|position| {
             let [along, across] = [
                 position[0] as f64 * cos + position[1] as f64 * sin,
                 -(position[0] as f64) * sin + position[1] as f64 * cos,

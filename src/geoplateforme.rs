@@ -12,6 +12,17 @@ pub struct AerialPhoto {
     pub pixels: RgbImage,
 }
 
+#[derive(Default)]
+pub struct Building {
+    pub rings: Vec<Vec<[f64; 2]>>,
+    pub nature: String,
+    pub usage: String,
+    pub light: bool,
+    pub floors: Option<f64>,
+    pub height: Option<f64>,
+    pub wall_material: Option<u32>,
+}
+
 pub struct Place {
     pub label: String,
     pub x: f64,
@@ -61,7 +72,7 @@ pub fn lidar_tiles(area: &Area) -> Result<Vec<String>, Box<dyn Error>> {
         .collect())
 }
 
-pub fn building_outlines(area: &Area) -> Result<Vec<Vec<Vec<[f64; 2]>>>, Box<dyn Error>> {
+pub fn buildings(area: &Area) -> Result<Vec<Building>, Box<dyn Error>> {
     let bbox = format!(
         "{},{},{},{},urn:ogc:def:crs:EPSG::2154",
         area.min_x, area.min_y, area.max_x, area.max_y
@@ -75,7 +86,10 @@ pub fn building_outlines(area: &Area) -> Result<Vec<Vec<Vec<[f64; 2]>>>, Box<dyn
             .query("OUTPUTFORMAT", "application/json")
             .query("SRSNAME", "EPSG:2154")
             .query("BBOX", &bbox)
-            .query("PROPERTYNAME", "geometrie")
+            .query(
+                "PROPERTYNAME",
+                "geometrie,nature,usage_1,construction_legere,nombre_d_etages,hauteur,materiaux_des_murs",
+            )
             .query("COUNT", "10000")
             .call()
     })?;
@@ -85,19 +99,31 @@ pub fn building_outlines(area: &Area) -> Result<Vec<Vec<Vec<[f64; 2]>>>, Box<dyn
     Ok(features
         .iter()
         .map(|feature| {
-            feature["geometry"]["coordinates"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_array)
-                .flatten()
-                .filter_map(Value::as_array)
-                .map(|ring| {
-                    ring.iter()
-                        .filter_map(|point| Some([point[0].as_f64()?, point[1].as_f64()?]))
-                        .collect::<Vec<[f64; 2]>>()
-                })
-                .collect::<Vec<_>>()
+            let properties = &feature["properties"];
+            Building {
+                rings: feature["geometry"]["coordinates"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_array)
+                    .flatten()
+                    .filter_map(Value::as_array)
+                    .map(|ring| {
+                        ring.iter()
+                            .filter_map(|point| Some([point[0].as_f64()?, point[1].as_f64()?]))
+                            .collect::<Vec<[f64; 2]>>()
+                    })
+                    .collect(),
+                nature: properties["nature"].as_str().unwrap_or_default().to_string(),
+                usage: properties["usage_1"].as_str().unwrap_or_default().to_string(),
+                light: properties["construction_legere"].as_bool().unwrap_or(false),
+                floors: properties["nombre_d_etages"].as_f64(),
+                height: properties["hauteur"].as_f64(),
+                wall_material: properties["materiaux_des_murs"]
+                    .as_str()
+                    .and_then(|code| code.chars().next())
+                    .and_then(|digit| digit.to_digit(10)),
+            }
         })
         .collect())
 }

@@ -1,3 +1,4 @@
+mod facades;
 mod geoplateforme;
 mod glb;
 mod grid;
@@ -61,12 +62,12 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     println!("downloading the aerial photo");
     let photo = geoplateforme::aerial_photo(&area)?;
-    let building_outlines = geoplateforme::building_outlines(&area).unwrap_or_else(|error| {
+    let buildings = geoplateforme::buildings(&area).unwrap_or_else(|error| {
         println!("no building outlines, one facade color for all: {error}");
         Vec::new()
     });
-    println!("{} building outlines", building_outlines.len());
-    let relief = Relief::measure(&points, &photo.pixels, &building_outlines, &area);
+    println!("{} building outlines", buildings.len());
+    let relief = Relief::measure(&points, &photo.pixels, &buildings, &area);
     println!(
         "roofs lean {:.2} m east and {:.2} m north per meter of height on the photo",
         relief.lean[0], relief.lean[1]
@@ -78,7 +79,7 @@ fn main() -> Result<(), Box<dyn Error>> {
          {colored} buildings with their own"
     );
     let scene = scene::colorize(&points, &photo.pixels, &area, &relief);
-    let mesh = mesh::build(&relief, &photo.pixels, &building_outlines, &area);
+    let mesh = mesh::build(&relief, &photo.pixels, &buildings, &area);
 
     let output = args
         .output

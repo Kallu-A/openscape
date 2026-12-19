@@ -1,3 +1,5 @@
+use crate::facades::Style;
+use crate::geoplateforme::Building;
 use crate::grid::Grid;
 use crate::scene::{Area, LidarPoint, photo_color};
 use image::{RgbImage, imageops};
@@ -20,7 +22,7 @@ impl Relief {
     pub fn measure(
         points: &[LidarPoint],
         photo: &RgbImage,
-        building_outlines: &[Vec<Vec<[f64; 2]>>],
+        buildings: &[Building],
         area: &Area,
     ) -> Self {
         let lowest = points.iter().map(|point| point.position[2]).fold(f64::INFINITY, f64::min);
@@ -50,10 +52,10 @@ impl Relief {
             surface,
             crowns,
             photo_top: Grid::new(area, 0.5),
-            buildings: building_grid(building_outlines, area),
+            buildings: building_grid(buildings, area),
             facade: [200.0, 188.0, 168.0],
             canopy: [80.0, 105.0, 65.0],
-            building_facades: vec![None; building_outlines.len()],
+            building_facades: vec![None; buildings.len()],
             lean,
             lowest,
         };
@@ -78,7 +80,7 @@ impl Relief {
         if colors.len() >= 100 {
             relief.facade = median(&colors);
         }
-        let mut per_building = vec![Vec::new(); building_outlines.len()];
+        let mut per_building = vec![Vec::new(); buildings.len()];
         for (building, color) in facade_samples {
             if let Some(building) = building {
                 per_building[building].push(color);
@@ -97,7 +99,14 @@ impl Relief {
         }
         relief.building_facades = per_building
             .iter()
-            .map(|colors| (colors.len() >= 30).then(|| median(colors)))
+            .zip(buildings)
+            .map(|(colors, building)| {
+                if colors.len() >= 30 {
+                    Some(median(colors))
+                } else {
+                    Style::of(Some(building)).look.material.color()
+                }
+            })
             .collect();
         relief
     }
@@ -145,9 +154,10 @@ pub fn median(colors: &[[u8; 3]]) -> [f64; 3] {
     })
 }
 
-fn building_grid(building_outlines: &[Vec<Vec<[f64; 2]>>], area: &Area) -> Grid {
+fn building_grid(buildings: &[Building], area: &Area) -> Grid {
     let mut grid = Grid::new(area, 0.5);
-    for (building, rings) in building_outlines.iter().enumerate() {
+    for (index, building) in buildings.iter().enumerate() {
+        let rings = &building.rings;
         let corners = rings.iter().flatten();
         let low = corners.clone().fold([f64::INFINITY; 2], |low, p| [low[0].min(p[0]), low[1].min(p[1])]);
         let high = corners.fold([f64::NEG_INFINITY; 2], |high, p| [high[0].max(p[0]), high[1].max(p[1])]);
@@ -156,7 +166,7 @@ fn building_grid(building_outlines: &[Vec<Vec<[f64; 2]>>], area: &Area) -> Grid 
             .filter(|&(x, y)| encloses(rings, x, y))
             .collect();
         for (x, y) in inside {
-            grid.set(x, y, building as f64);
+            grid.set(x, y, index as f64);
         }
     }
     grid
@@ -251,7 +261,7 @@ mod tests {
         let outer = vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0], [-10.0, -10.0]];
         let courtyard = vec![[-3.0, -3.0], [3.0, -3.0], [3.0, 3.0], [-3.0, 3.0], [-3.0, -3.0]];
 
-        let grid = building_grid(&[vec![outer, courtyard]], &area);
+        let grid = building_grid(&[Building { rings: vec![outer, courtyard], ..Building::default() }], &area);
 
         assert_eq!(grid.at(7.0, 7.0), 0.0);
         assert!(grid.at(0.0, 0.0).is_nan());
