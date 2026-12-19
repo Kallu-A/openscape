@@ -19,7 +19,7 @@ impl Openings {
     pub fn tile(self) -> (u32, u32) {
         match self {
             Openings::Windows => (4, 4),
-            Openings::Entrance | Openings::Mansard => (4, 1),
+            Openings::Entrance | Openings::Mansard | Openings::Shopfront => (4, 1),
             Openings::Lancets => (2, 1),
             _ => (1, 1),
         }
@@ -163,11 +163,12 @@ pub fn texture(look: Look, night: bool) -> RgbImage {
         let color = match (night, glass) {
             (false, _) => color,
             (true, true) if lit(look.openings, bay, floor) => match look.openings {
-                Openings::Lancets => [0.9, 0.7, 0.4],
-                _ => [1.0, 0.82, 0.5],
+                Openings::Lancets => [0.8, 0.62, 0.4],
+                Openings::Shopfront => [0.85, 0.7, 0.48],
+                _ => [0.95, 0.78, 0.5],
             },
-            (true, true) => color.map(|channel| channel * 0.3),
-            (true, false) => color.map(|channel| channel * 0.25),
+            (true, true) => color.map(|channel| channel * 0.45),
+            (true, false) => color.map(|channel| channel * 0.42),
         };
         Rgb(color.map(|channel| (255.0 * channel * material).round().clamp(0.0, 255.0) as u8))
     })
@@ -175,7 +176,8 @@ pub fn texture(look: Look, night: bool) -> RgbImage {
 
 fn lit(openings: Openings, bay: u32, floor: u32) -> bool {
     match openings {
-        Openings::Shopfront | Openings::Lancets => true,
+        Openings::Lancets => true,
+        Openings::Shopfront => bay != 2,
         _ => (bay.wrapping_mul(73_856_093) ^ floor.wrapping_mul(19_349_663)) % 5 < 2,
     }
 }
@@ -360,7 +362,7 @@ mod tests {
         let glass = day.pixels().filter(|pixel| pixel.0[0] < 60).count();
         let glowing = night.pixels().filter(|pixel| pixel.0[0] > 200 && pixel.0[2] < 150).count();
         assert!(glowing > 0 && glowing < glass);
-        assert!(night.get_pixel(2, 2).0[0] < 70);
+        assert!(night.get_pixel(2, 2).0[0] < day.get_pixel(2, 2).0[0] / 2);
     }
 
     #[test]

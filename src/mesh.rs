@@ -36,7 +36,7 @@ impl Mesh {
         self.night = true;
         for color in &mut self.ground_colors {
             let [red, green, blue] = *color;
-            *color = [red * 0.2, green * 0.22, blue * 0.3];
+            *color = [red * 0.38, green * 0.4, blue * 0.5];
         }
         for color in &mut self.painted_colors {
             *color = color.map(|channel| channel * 0.3);
