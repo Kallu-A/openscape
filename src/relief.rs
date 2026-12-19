@@ -9,6 +9,7 @@ pub struct Relief {
     pub photo_top: Grid,
     pub buildings: Grid,
     pub facade: [f64; 3],
+    pub canopy: [f64; 3],
     pub building_facades: Vec<Option<[f64; 3]>>,
     pub lean: [f64; 2],
     pub lowest: f64,
@@ -48,6 +49,7 @@ impl Relief {
             photo_top: Grid::new(area, 0.5),
             buildings: building_grid(building_outlines, area),
             facade: [200.0, 188.0, 168.0],
+            canopy: [80.0, 105.0, 65.0],
             building_facades: vec![None; building_outlines.len()],
             lean,
             lowest,
@@ -78,6 +80,17 @@ impl Relief {
             if let Some(building) = building {
                 per_building[building].push(color);
             }
+        }
+        let canopy: Vec<[u8; 3]> = points
+            .iter()
+            .filter(|point| matches!(point.class, 3..=5) && relief.seen_on_photo(point.position, 0.5))
+            .map(|point| {
+                let [photo_x, photo_y] = relief.on_photo(point.position);
+                photo_color(photo, area, photo_x, photo_y)
+            })
+            .collect();
+        if canopy.len() >= 100 {
+            relief.canopy = median(&canopy);
         }
         relief.building_facades = per_building
             .iter()
@@ -114,7 +127,7 @@ impl Relief {
 
     pub fn hidden_color(&self, class: u8, x: f64, y: f64) -> [f64; 3] {
         match class {
-            3..=5 => [70.0, 95.0, 55.0],
+            3..=5 => self.canopy.map(|channel| channel * 0.75),
             2 | 9 | 17 => [125.0, 122.0, 115.0],
             _ => self.facade_at(x, y),
         }

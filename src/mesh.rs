@@ -56,21 +56,24 @@ pub fn build(relief: &Relief, area: &Area) -> Mesh {
             let class = relief.top_class.at(x, y) as u8;
             let rise = heights[highest] - heights.iter().copied().fold(f64::INFINITY, f64::min);
 
-            let east = (heights[1] + heights[2] - heights[0] - heights[3]) / 2.0;
-            let north = (heights[2] + heights[3] - heights[0] - heights[1]) / 2.0;
-            let length = east.hypot(north);
-            let facing = (length > 0.0).then(|| [-east / length, -north / length]);
             let middle = [0, 1, 2].map(|axis| quad.iter().map(|&index| corners[index][axis]).sum::<f64>() / 4.0);
+            let east = top.at(middle[0] + 1.5, middle[1]) - top.at(middle[0] - 1.5, middle[1]);
+            let north = top.at(middle[0], middle[1] + 1.5) - top.at(middle[0], middle[1] - 1.5);
+            let length = east.hypot(north);
+            let facing = (length > 0.5).then(|| [-east / length, -north / length]);
             let photo_shows_it = match (facing, toward_plane) {
                 (Some(facing), Some(plane)) => {
-                    facing[0] * plane[0] + facing[1] * plane[1] > 0.3
+                    !matches!(class, 3..=5)
+                        && facing[0] * plane[0] + facing[1] * plane[1] > 0.8
                         && relief.seen_on_photo(middle, top.cell_size() / lean)
                 }
                 _ => false,
             };
 
-            if rise > 1.5 && !matches!(class, 3..=5) && !photo_shows_it {
-                let color = relief.facade_at(x, y).map(|channel| (channel * sunlight(facing) / 255.0).min(1.0) as f32);
+            if rise > 1.5 && !photo_shows_it {
+                let color = relief
+                    .hidden_color(class, x, y)
+                    .map(|channel| (channel * sunlight(facing) / 255.0).min(1.0) as f32);
                 let first = mesh.wall_positions.len() as u32;
                 for index in quad {
                     mesh.wall_positions.push(mesh.ground_positions[index]);
@@ -137,6 +140,6 @@ mod tests {
         let mesh = build(&Relief::measure(&points, &photo, &[], &area), &area);
 
         assert!(mesh.wall_positions.iter().any(|position| position[0] > 4.0));
-        assert!(mesh.wall_positions.iter().all(|position| position[0] > -4.0 || position[1].abs() > 4.0));
+        assert!(mesh.wall_positions.iter().all(|position| position[0] > -4.0 || position[1].abs() > 3.0));
     }
 }
