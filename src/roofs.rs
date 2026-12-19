@@ -5,6 +5,7 @@ use std::collections::{HashMap, VecDeque};
 type Plane = [f64; 3];
 
 const SIDES: [(i64, i64); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+const REFITS: usize = 4;
 
 pub struct Chimney {
     pub low: [f64; 2],
@@ -191,18 +192,31 @@ fn find_regions(
             continue;
         }
 
-        let members: Vec<[f64; 3]> = largest.iter().map(|&index| cells[index]).collect();
-        let plane = least_squares(&members).filter(|plane| gentle(*plane)).unwrap_or(rough);
-        let mut in_largest = vec![false; cells.len()];
+        let fit = |region: &[usize], fallback: Plane| {
+            let members: Vec<[f64; 3]> = region.iter().map(|&index| cells[index]).collect();
+            least_squares(&members).filter(|plane| gentle(*plane)).unwrap_or(fallback)
+        };
+        let mut plane = fit(&largest, rough);
+        let mut in_region = vec![false; cells.len()];
         for &index in &largest {
-            in_largest[index] = true;
+            in_region[index] = true;
         }
-        let mut seen = vec![false; cells.len()];
-        let region = grow(largest[0], &mut seen, neighbor, |index| {
-            in_largest[index] || free_and_fitting(index, plane, &labels)
-        });
-        let region_cells: Vec<[f64; 3]> = region.iter().map(|&index| cells[index]).collect();
-        let plane = least_squares(&region_cells).filter(|plane| gentle(*plane)).unwrap_or(plane);
+        let mut region = largest;
+        for _ in 0..REFITS {
+            let mut seen = vec![false; cells.len()];
+            let grown = grow(region[0], &mut seen, neighbor, |index| {
+                in_region[index] || free_and_fitting(index, plane, &labels)
+            });
+            plane = fit(&grown, plane);
+            let settled = grown.len() == region.len();
+            for &index in &grown {
+                in_region[index] = true;
+            }
+            region = grown;
+            if settled {
+                break;
+            }
+        }
         let label = planes.len();
         for index in region {
             labels[index] = Some(label);
