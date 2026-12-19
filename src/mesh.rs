@@ -1,3 +1,4 @@
+use crate::outlines::Outlines;
 use crate::relief::{Relief, median};
 use crate::scene::{Area, photo_color, sunlight};
 use crate::trees::{self, Tree};
@@ -13,14 +14,25 @@ pub struct Mesh {
     pub painted_triangles: Vec<[u32; 3]>,
 }
 
-pub fn build(relief: &Relief, photo: &RgbImage, area: &Area) -> Mesh {
+pub fn build(relief: &Relief, photo: &RgbImage, building_outlines: &[Vec<Vec<[f64; 2]>>], area: &Area) -> Mesh {
     let surface = &relief.surface;
     let columns = surface.columns();
     let origin = [(area.min_x + area.max_x) / 2.0, (area.min_y + area.max_y) / 2.0, relief.lowest];
     let corners: Vec<[f64; 3]> = surface.cell_centers().map(|(x, y)| [x, y, surface.at(x, y)]).collect();
+    let lean = relief.lean[0].hypot(relief.lean[1]);
+    let toward_plane = (lean >= 0.15).then(|| [-relief.lean[0] / lean, -relief.lean[1] / lean]);
 
-    let ground_positions = corners.iter().map(|&corner| local(corner, origin)).collect();
-    let ground_uvs = corners
+    let outlines = Outlines::new(building_outlines);
+    let placed: Vec<[f64; 3]> = corners
+        .iter()
+        .map(|&[x, y, z]| {
+            let [x, y] = outlines.snap([x, y]);
+            [x, y, z]
+        })
+        .collect();
+
+    let ground_positions = placed.iter().map(|&corner| local(corner, origin)).collect();
+    let ground_uvs = placed
         .iter()
         .map(|&corner| {
             let [x, y] = relief.on_photo(corner);
@@ -51,14 +63,26 @@ pub fn build(relief: &Relief, photo: &RgbImage, area: &Area) -> Mesh {
             let highest = (0..4).max_by(|&a, &b| heights[a].total_cmp(&heights[b])).unwrap_or(0);
             let rise = heights[highest] - heights.iter().copied().fold(f64::INFINITY, f64::min);
 
-            if rise > 1.5 {
+            let wall_color = if rise > 1.5 {
                 let [x, y, _] = corners[quad[highest]];
-                let middle = [0, 1].map(|axis| quad.iter().map(|&index| corners[index][axis]).sum::<f64>() / 4.0);
+                let middle = [0, 1, 2].map(|axis| quad.iter().map(|&index| corners[index][axis]).sum::<f64>() / 4.0);
                 let east = surface.at(middle[0] + 1.5, middle[1]) - surface.at(middle[0] - 1.5, middle[1]);
                 let north = surface.at(middle[0], middle[1] + 1.5) - surface.at(middle[0], middle[1] - 1.5);
                 let length = east.hypot(north);
                 let facing = (length > 0.5).then(|| [-east / length, -north / length]);
-                let color = relief.facade_at(x, y).map(|channel| channel * sunlight(facing));
+                let photo_shows_it = match (facing, toward_plane) {
+                    (Some(facing), Some(plane)) => {
+                        facing[0] * plane[0] + facing[1] * plane[1] > 0.8
+                            && relief.seen_on_photo(middle, surface.cell_size() / lean)
+                    }
+                    _ => false,
+                };
+                (!photo_shows_it).then(|| relief.facade_at(x, y).map(|channel| channel * sunlight(facing)))
+            } else {
+                None
+            };
+
+            if let Some(color) = wall_color {
                 let first = mesh.painted_positions.len() as u32;
                 for index in quad {
                     let position = mesh.ground_positions[index];
@@ -76,7 +100,7 @@ pub fn build(relief: &Relief, photo: &RgbImage, area: &Area) -> Mesh {
 
     for tree in trees::find(relief) {
         let [photo_x, photo_y] = relief.on_photo([tree.x, tree.y, tree.ground + tree.height]);
-        let reach = tree.crown_radius() / 2.0;
+        let reach = tree.crown_radius / 2.0;
         let samples: Vec<[u8; 3]> = (-4..=4)
             .flat_map(|i| (-4..=4).map(move |j| (i as f64 * reach / 4.0, j as f64 * reach / 4.0)))
             .map(|(dx, dy)| photo_color(photo, area, photo_x + dx, photo_y + dy))
@@ -96,7 +120,7 @@ fn paint(mesh: &mut Mesh, position: [f32; 3], color: [f64; 3]) {
 }
 
 fn add_tree(mesh: &mut Mesh, tree: &Tree, crown_color: [f64; 3], origin: [f64; 3]) {
-    let radius = tree.crown_radius();
+    let radius = tree.crown_radius;
     let depth = tree.height * 0.35;
     let crown_center = [tree.x, tree.y, tree.ground + tree.height - depth];
     let crown_bottom = tree.ground + tree.height - 2.0 * depth;
@@ -176,11 +200,68 @@ mod tests {
             }
         }
 
-        let mesh = build(&Relief::measure(&points, &photo, &[], &area), &photo, &area);
+        let mesh = build(&Relief::measure(&points, &photo, &[], &area), &photo, &[], &area);
 
         assert!(!mesh.painted_triangles.is_empty());
         assert!(mesh.painted_positions.iter().all(|position| position[0].abs() < 1.0));
         assert!(mesh.ground_triangles.len() > 10 * mesh.painted_triangles.len());
+    }
+
+    #[test]
+    fn walls_facing_the_plane_keep_the_photo_and_the_others_get_the_facade_color() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let mut points = Vec::new();
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                let inside = x.abs() < 5.0 && y.abs() < 5.0;
+                let (z, class) = if inside { (10.0, 6) } else { (0.0, 2) };
+                points.push(LidarPoint { position: [x, y, z], class });
+            }
+        }
+        let photo = RgbImage::from_fn(200, 200, |column, row| {
+            let x = -20.0 + (column as f64 + 0.5) * 0.2;
+            let y = 20.0 - (row as f64 + 0.5) * 0.2;
+            if (x - 2.0).abs() < 5.0 && y.abs() < 5.0 { Rgb([255, 255, 255]) } else { Rgb([0, 0, 0]) }
+        });
+
+        let mesh = build(&Relief::measure(&points, &photo, &[], &area), &photo, &[], &area);
+
+        assert!(mesh.painted_positions.iter().any(|position| position[0] > 4.0));
+        assert!(mesh.painted_positions.iter().all(|position| position[0] > -4.0 || position[1].abs() > 3.0));
+    }
+
+    #[test]
+    fn walls_stand_straight_on_the_building_outline_instead_of_in_steps() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let (sin, cos) = 0.5_f64.sin_cos();
+        let turn = |x: f64, y: f64| [x * cos - y * sin, x * sin + y * cos];
+        let outline = vec![vec![turn(-6.0, -6.0), turn(6.0, -6.0), turn(6.0, 6.0), turn(-6.0, 6.0), turn(-6.0, -6.0)]];
+        let mut points = Vec::new();
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                let [along, across] = [x * cos + y * sin, -x * sin + y * cos];
+                let inside = along.abs() < 6.0 && across.abs() < 6.0;
+                let (z, class) = if inside { (10.0, 6) } else { (0.0, 2) };
+                points.push(LidarPoint { position: [x, y, z], class });
+            }
+        }
+        let photo = RgbImage::from_pixel(160, 160, Rgb([200, 200, 200]));
+        let outlines = [outline];
+
+        let mesh = build(&Relief::measure(&points, &photo, &outlines, &area), &photo, &outlines, &area);
+
+        assert!(!mesh.painted_positions.is_empty());
+        assert!(mesh.painted_positions.iter().all(|position| {
+            let [along, across] = [
+                position[0] as f64 * cos + position[1] as f64 * sin,
+                -(position[0] as f64) * sin + position[1] as f64 * cos,
+            ];
+            (along.abs() - 6.0).abs() < 0.01 || (across.abs() - 6.0).abs() < 0.01
+        }));
     }
 
     #[test]
@@ -200,7 +281,7 @@ mod tests {
             }
         }
 
-        let mesh = build(&Relief::measure(&points, &photo, &[], &area), &photo, &area);
+        let mesh = build(&Relief::measure(&points, &photo, &[], &area), &photo, &[], &area);
 
         assert!(mesh.ground_positions.iter().all(|position| position[2].abs() < 0.01));
         assert!(mesh.painted_positions.iter().any(|position| position[2] > 9.0));

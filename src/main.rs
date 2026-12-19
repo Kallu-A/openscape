@@ -2,6 +2,7 @@ mod geoplateforme;
 mod glb;
 mod grid;
 mod mesh;
+mod outlines;
 mod ply;
 mod range_reader;
 mod relief;
@@ -77,7 +78,7 @@ fn main() -> Result<(), Box<dyn Error>> {
          {colored} buildings with their own"
     );
     let scene = scene::colorize(&points, &photo.pixels, &area, &relief);
-    let mesh = mesh::build(&relief, &photo.pixels, &area);
+    let mesh = mesh::build(&relief, &photo.pixels, &building_outlines, &area);
 
     let output = args
         .output
