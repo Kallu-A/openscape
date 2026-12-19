@@ -1,12 +1,13 @@
 use crate::facades;
 use crate::mesh::Mesh;
-use image::ImageFormat;
+use image::codecs::jpeg::JpegEncoder;
+use image::{ImageFormat, RgbImage};
 use std::fs;
 use std::io::{self, Cursor};
 use std::path::Path;
 
-pub fn write(path: &Path, mesh: &Mesh, photo_jpeg: &[u8]) -> io::Result<()> {
-    fs::write(path, glb_bytes(mesh, photo_jpeg).map_err(io::Error::other)?)
+pub fn write(path: &Path, mesh: &Mesh, photo: &RgbImage) -> io::Result<()> {
+    fs::write(path, glb_bytes(mesh, photo).map_err(io::Error::other)?)
 }
 
 struct Surface<'a> {
@@ -17,7 +18,9 @@ struct Surface<'a> {
     material: usize,
 }
 
-fn glb_bytes(mesh: &Mesh, photo_jpeg: &[u8]) -> Result<Vec<u8>, image::ImageError> {
+fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError> {
+    let mut photo_jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut photo_jpeg, 90).encode_image(photo)?;
     let mut bin: Vec<u8> = Vec::new();
     let mut buffer_views = Vec::new();
     let mut accessors = Vec::new();
@@ -42,7 +45,7 @@ fn glb_bytes(mesh: &Mesh, photo_jpeg: &[u8]) -> Result<Vec<u8>, image::ImageErro
     };
     let unlit = r#""doubleSided":true,"extensions":{"KHR_materials_unlit":{}}"#;
 
-    let photo_view = add_view(&mut bin, photo_jpeg, None);
+    let photo_view = add_view(&mut bin, &photo_jpeg, None);
     let mut images = vec![format!(r#"{{"bufferView":{photo_view},"mimeType":"image/jpeg"}}"#)];
     let mut textures = vec![r#"{"source":0,"sampler":0}"#.to_string()];
     let mut materials = vec![
@@ -194,7 +197,7 @@ mod tests {
             }],
         };
 
-        let glb = glb_bytes(&mesh, &[0xFF, 0xD8, 0xFF]).unwrap();
+        let glb = glb_bytes(&mesh, &RgbImage::new(4, 4)).unwrap();
 
         assert_eq!(&glb[0..4], b"glTF");
         assert_eq!(u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize, glb.len());

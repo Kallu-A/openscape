@@ -32,6 +32,7 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
     let corners: Vec<[f64; 3]> = surface.cell_centers().map(|(x, y)| [x, y, surface.at(x, y)]).collect();
     let lean = relief.lean[0].hypot(relief.lean[1]);
     let toward_plane = (lean >= 0.15).then(|| [-relief.lean[0] / lean, -relief.lean[1] / lean]);
+    let photo_pixels_per_meter = photo.width() as f64 / (area.max_x - area.min_x);
 
     let outlines = Outlines::new(buildings);
     let styles: Vec<Style> = buildings.iter().map(|building| Style::of(Some(building))).collect();
@@ -97,7 +98,9 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
                 let facing = (length > 0.5).then(|| [-east / length, -north / length]);
                 let photo_shows_it = match (facing, toward_plane) {
                     (Some(facing), Some(plane)) => {
-                        facing[0] * plane[0] + facing[1] * plane[1] > 0.8
+                        let pixels_per_meter_of_height =
+                            (facing[0] * plane[0] + facing[1] * plane[1]) * lean * photo_pixels_per_meter;
+                        pixels_per_meter_of_height >= 1.5
                             && relief.seen_on_photo(middle, surface.cell_size() / lean)
                     }
                     _ => false,
@@ -147,6 +150,8 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
         }
     }
 
+    add_plinth(&mut mesh, columns, surface.rows());
+
     for tree in trees::find(relief) {
         let [photo_x, photo_y] = relief.on_photo([tree.x, tree.y, tree.ground + tree.height]);
         let reach = tree.crown_radius / 2.0;
@@ -154,7 +159,7 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
             .flat_map(|i| (-4..=4).map(move |j| (i as f64 * reach / 4.0, j as f64 * reach / 4.0)))
             .map(|(dx, dy)| photo_color(photo, area, photo_x + dx, photo_y + dy))
             .collect();
-        add_tree(&mut mesh, &tree, median(&samples), origin);
+        add_tree(&mut mesh, &tree, leafy(median(&samples)), origin);
     }
     mesh
 }
@@ -185,23 +190,99 @@ fn paint(mesh: &mut Mesh, position: [f32; 3], color: [f64; 3]) {
     mesh.painted_colors.push(color.map(|channel| (channel / 255.0).clamp(0.0, 1.0) as f32));
 }
 
+fn add_plinth(mesh: &mut Mesh, columns: usize, rows: usize) {
+    let base = -3.0;
+    let border: Vec<usize> = (0..columns)
+        .chain((1..rows).map(|row| row * columns + columns - 1))
+        .chain((0..columns - 1).rev().map(|column| (rows - 1) * columns + column))
+        .chain((1..rows - 1).rev().map(|row| row * columns))
+        .collect();
+
+    let first = mesh.painted_positions.len() as u32;
+    for &index in &border {
+        let [x, y, z] = mesh.ground_positions[index];
+        paint(mesh, [x, y, z], [95.0, 88.0, 78.0]);
+        paint(mesh, [x, y, base], [45.0, 42.0, 38.0]);
+    }
+    let count = border.len() as u32;
+    for side in 0..count {
+        let next = (side + 1) % count;
+        let (top, bottom) = (first + 2 * side, first + 2 * side + 1);
+        let (next_top, next_bottom) = (first + 2 * next, first + 2 * next + 1);
+        mesh.painted_triangles.push([top, bottom, next_bottom]);
+        mesh.painted_triangles.push([top, next_bottom, next_top]);
+    }
+    let corners = [0, columns - 1, columns + rows - 2, 2 * columns + rows - 3].map(|corner| first + 2 * corner as u32 + 1);
+    mesh.painted_triangles.push([corners[0], corners[2], corners[1]]);
+    mesh.painted_triangles.push([corners[0], corners[3], corners[2]]);
+}
+
+fn leafy(photo_color: [f64; 3]) -> [f64; 3] {
+    let foliage = [70.0, 100.0, 55.0];
+    let brightness = photo_color.iter().sum::<f64>() / foliage.iter().sum::<f64>();
+    [0, 1, 2].map(|channel| 0.4 * photo_color[channel] + 0.6 * foliage[channel] * brightness)
+}
+
 fn add_tree(mesh: &mut Mesh, tree: &Tree, crown_color: [f64; 3], origin: [f64; 3]) {
     let radius = tree.crown_radius;
     let depth = tree.height * 0.35;
     let crown_center = [tree.x, tree.y, tree.ground + tree.height - depth];
     let crown_bottom = tree.ground + tree.height - 2.0 * depth;
+
+    let chance = ((tree.x * 12.9898 + tree.y * 78.233).sin() * 43758.5453).fract().abs();
+    let side_lobes = if radius < 2.0 || chance < 0.4 {
+        0
+    } else if chance < 0.75 {
+        1
+    } else {
+        2
+    };
+    if side_lobes == 0 {
+        add_crown_lobe(mesh, crown_center, radius, depth, crown_color, origin);
+    } else {
+        add_crown_lobe(mesh, crown_center, 0.8 * radius, depth, crown_color, origin);
+        for lobe in 0..side_lobes {
+            let azimuth = chance * 2.0 * PI + lobe as f64 * 2.0 * PI / 3.0;
+            let center = [
+                crown_center[0] + 0.4 * radius * azimuth.cos(),
+                crown_center[1] + 0.4 * radius * azimuth.sin(),
+                crown_center[2] - 0.2 * depth,
+            ];
+            let shade = 0.9 + 0.1 * lobe as f64;
+            add_crown_lobe(mesh, center, 0.6 * radius, 0.75 * depth, crown_color.map(|channel| channel * shade), origin);
+        }
+    }
+
+    let trunk_radius = 0.15 + 0.01 * tree.height;
+    let first = mesh.painted_positions.len() as u32;
+    for z in [tree.ground, crown_bottom] {
+        for side in 0..6 {
+            let azimuth = side as f64 * PI / 3.0;
+            let outward = [azimuth.cos(), azimuth.sin()];
+            let position = [tree.x + trunk_radius * outward[0], tree.y + trunk_radius * outward[1], z];
+            paint(mesh, local(position, origin), [95.0, 75.0, 55.0].map(|channel| channel * sunlight(Some(outward))));
+        }
+    }
+    for side in 0..6 {
+        let next = (side + 1) % 6;
+        mesh.painted_triangles.push([first + side, first + next, first + 6 + next]);
+        mesh.painted_triangles.push([first + side, first + 6 + next, first + 6 + side]);
+    }
+}
+
+fn add_crown_lobe(mesh: &mut Mesh, center: [f64; 3], radius: f64, depth: f64, color: [f64; 3], origin: [f64; 3]) {
     let segments = 8;
     let rings = 4;
 
     let first = mesh.painted_positions.len() as u32;
     let crown_vertex = |mesh: &mut Mesh, normal: [f64; 3]| {
         let position = [
-            crown_center[0] + radius * normal[0],
-            crown_center[1] + radius * normal[1],
-            crown_center[2] + depth * normal[2],
+            center[0] + radius * normal[0],
+            center[1] + radius * normal[1],
+            center[2] + depth * normal[2],
         ];
-        let light = 0.7 + 0.3 * normal[2] + 0.1 * (-(normal[0] + normal[1]) * 0.71).max(0.0);
-        paint(mesh, local(position, origin), crown_color.map(|channel| channel * light));
+        let light = 0.35 + 0.65 * ((normal[2] + 1.0) / 2.0).powf(0.7) + 0.1 * (-(normal[0] + normal[1]) * 0.71).max(0.0);
+        paint(mesh, local(position, origin), color.map(|channel| channel * light));
     };
     crown_vertex(mesh, [0.0, 0.0, 1.0]);
     for ring in 1..=rings {
@@ -227,22 +308,6 @@ fn add_tree(mesh: &mut Mesh, tree: &Tree, crown_color: [f64; 3], origin: [f64; 3
             mesh.painted_triangles.push([upper + segment, lower + next, upper + next]);
         }
         mesh.painted_triangles.push([bottom, ring_start(rings) + next, ring_start(rings) + segment]);
-    }
-
-    let trunk_radius = 0.15 + 0.01 * tree.height;
-    let first = mesh.painted_positions.len() as u32;
-    for z in [tree.ground, crown_bottom] {
-        for side in 0..6 {
-            let azimuth = side as f64 * PI / 3.0;
-            let outward = [azimuth.cos(), azimuth.sin()];
-            let position = [tree.x + trunk_radius * outward[0], tree.y + trunk_radius * outward[1], z];
-            paint(mesh, local(position, origin), [95.0, 75.0, 55.0].map(|channel| channel * sunlight(Some(outward))));
-        }
-    }
-    for side in 0..6 {
-        let next = (side + 1) % 6;
-        mesh.painted_triangles.push([first + side, first + next, first + 6 + next]);
-        mesh.painted_triangles.push([first + side, first + 6 + next, first + 6 + side]);
     }
 }
 
@@ -277,8 +342,7 @@ mod tests {
         assert!(mesh.ground_triangles.len() > 5 * walls(&mesh).len());
     }
 
-    #[test]
-    fn walls_facing_the_plane_keep_the_photo_and_the_others_get_the_facade_color() {
+    fn block_leaning_east_on_a_photo_of(pixels_per_meter: u32) -> Mesh {
         let area = Area::around(0.0, 0.0, 20.0);
         let mut points = Vec::new();
         for i in 0..160 {
@@ -290,16 +354,28 @@ mod tests {
                 points.push(LidarPoint { position: [x, y, z], class });
             }
         }
-        let photo = RgbImage::from_fn(200, 200, |column, row| {
-            let x = -20.0 + (column as f64 + 0.5) * 0.2;
-            let y = 20.0 - (row as f64 + 0.5) * 0.2;
+        let side = 40 * pixels_per_meter;
+        let photo = RgbImage::from_fn(side, side, |column, row| {
+            let x = -20.0 + (column as f64 + 0.5) / pixels_per_meter as f64;
+            let y = 20.0 - (row as f64 + 0.5) / pixels_per_meter as f64;
             if (x - 2.0).abs() < 5.0 && y.abs() < 5.0 { Rgb([255, 255, 255]) } else { Rgb([0, 0, 0]) }
         });
+        build(&Relief::measure(&points, &photo, &[], &area), &photo, &[], &area)
+    }
 
-        let mesh = build(&Relief::measure(&points, &photo, &[], &area), &photo, &[], &area);
+    #[test]
+    fn walls_the_photo_shows_sharp_enough_keep_it_and_the_others_get_the_facade_texture() {
+        let mesh = block_leaning_east_on_a_photo_of(10);
 
         assert!(walls(&mesh).iter().any(|position| position[0] > 4.0));
         assert!(walls(&mesh).iter().all(|position| position[0] > -4.0 || position[1].abs() > 3.0));
+    }
+
+    #[test]
+    fn a_wall_the_photo_only_shows_as_a_thin_strip_gets_the_facade_texture() {
+        let mesh = block_leaning_east_on_a_photo_of(5);
+
+        assert!(walls(&mesh).iter().any(|position| position[0] < -4.0 && position[1].abs() < 3.0));
     }
 
     #[test]
@@ -332,6 +408,26 @@ mod tests {
             ];
             (along.abs() - 6.0).abs() < 0.01 || (across.abs() - 6.0).abs() < 0.01
         }));
+    }
+
+    #[test]
+    fn the_scene_stands_on_a_plinth_that_closes_its_edges_below_the_lowest_point() {
+        let area = Area::around(0.0, 0.0, 10.0);
+        let photo = RgbImage::from_pixel(100, 100, Rgb([128, 128, 128]));
+        let points: Vec<LidarPoint> = (0..80)
+            .flat_map(|i| (0..80).map(move |j| (i, j)))
+            .map(|(i, j)| LidarPoint {
+                position: [-10.0 + (i as f64 + 0.5) * 0.25, -10.0 + (j as f64 + 0.5) * 0.25, 0.0],
+                class: 2,
+            })
+            .collect();
+
+        let mesh = build(&Relief::measure(&points, &photo, &[], &area), &photo, &[], &area);
+
+        let below: Vec<_> = mesh.painted_positions.iter().filter(|position| position[2] < -2.9).collect();
+        assert!(below.iter().all(|position| position[0].abs() > 9.0 || position[1].abs() > 9.0));
+        assert!(below.iter().any(|position| position[0] < -9.0) && below.iter().any(|position| position[0] > 9.0));
+        assert!(below.iter().any(|position| position[1] < -9.0) && below.iter().any(|position| position[1] > 9.0));
     }
 
     #[test]

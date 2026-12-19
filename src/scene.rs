@@ -86,6 +86,20 @@ pub fn photo_color(photo: &RgbImage, area: &Area, x: f64, y: f64) -> [u8; 3] {
     photo.get_pixel(column as u32, row as u32).0
 }
 
+pub fn lift_shadows(photo: &RgbImage) -> RgbImage {
+    let mut lifted = photo.clone();
+    for pixel in lifted.pixels_mut() {
+        let [red, green, blue] = pixel.0.map(|channel| channel as f64 / 255.0);
+        let luminance = 0.299 * red + 0.587 * green + 0.114 * blue;
+        let lift = 0.25 * (1.0 - luminance).powi(4);
+        pixel.0 = [red, green, blue].map(|channel| {
+            let lifted = if luminance > 0.01 { channel * (luminance + lift) / luminance } else { channel + lift };
+            (lifted * 255.0).round().clamp(0.0, 255.0) as u8
+        });
+    }
+    lifted
+}
+
 pub fn sunlight(facing: Option<[f64; 2]>) -> f64 {
     facing.map_or(0.9, |[east, north]| 0.8 + 0.4 * (-(east + north) * 0.71).max(0.0))
 }
@@ -141,6 +155,20 @@ mod tests {
 
         assert_eq!(scene[0].position, [2.0, -3.0, 10.0]);
         assert_eq!(scene[1].position, [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_street_in_shadow_gets_lighter_while_a_sunny_roof_keeps_its_color() {
+        let mut photo = RgbImage::new(2, 1);
+        photo.put_pixel(0, 0, Rgb([30, 30, 40]));
+        photo.put_pixel(1, 0, Rgb([200, 120, 90]));
+
+        let lifted = lift_shadows(&photo);
+
+        let shadow = lifted.get_pixel(0, 0).0;
+        assert!(shadow[0] > 50 && shadow[2] > shadow[0]);
+        let roof = lifted.get_pixel(1, 0).0;
+        assert!(roof.iter().zip([200, 120, 90]).all(|(&lifted, original)| lifted.abs_diff(original) <= 5));
     }
 
     #[test]

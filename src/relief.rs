@@ -1,6 +1,7 @@
 use crate::facades::Style;
 use crate::geoplateforme::Building;
 use crate::grid::Grid;
+use crate::roofs;
 use crate::scene::{Area, LidarPoint, photo_color};
 use image::{RgbImage, imageops};
 
@@ -45,6 +46,8 @@ impl Relief {
         ground.fill_holes(lowest);
         top.fill_holes(lowest);
         surface.fill_holes(lowest);
+        let building_cells = building_grid(buildings, area);
+        roofs::flatten(&mut surface, &building_cells, buildings.len());
         let lean = estimate_lean(&top, &ground, photo, area);
         let mut relief = Self {
             ground,
@@ -52,7 +55,7 @@ impl Relief {
             surface,
             crowns,
             photo_top: Grid::new(area, 0.5),
-            buildings: building_grid(buildings, area),
+            buildings: building_cells,
             facade: [200.0, 188.0, 168.0],
             canopy: [80.0, 105.0, 65.0],
             building_facades: vec![None; buildings.len()],

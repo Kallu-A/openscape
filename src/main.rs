@@ -7,6 +7,7 @@ mod outlines;
 mod ply;
 mod range_reader;
 mod relief;
+mod roofs;
 mod scene;
 mod trees;
 
@@ -61,13 +62,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
 
     println!("downloading the aerial photo");
-    let photo = geoplateforme::aerial_photo(&area)?;
+    let photo = scene::lift_shadows(&geoplateforme::aerial_photo(&area)?);
     let buildings = geoplateforme::buildings(&area).unwrap_or_else(|error| {
         println!("no building outlines, one facade color for all: {error}");
         Vec::new()
     });
     println!("{} building outlines", buildings.len());
-    let relief = Relief::measure(&points, &photo.pixels, &buildings, &area);
+    let relief = Relief::measure(&points, &photo, &buildings, &area);
     println!(
         "roofs lean {:.2} m east and {:.2} m north per meter of height on the photo",
         relief.lean[0], relief.lean[1]
@@ -78,8 +79,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         "facade color, median of the walls the photo shows: rgb({red:.0}, {green:.0}, {blue:.0}), \
          {colored} buildings with their own"
     );
-    let scene = scene::colorize(&points, &photo.pixels, &area, &relief);
-    let mesh = mesh::build(&relief, &photo.pixels, &buildings, &area);
+    let scene = scene::colorize(&points, &photo, &area, &relief);
+    let mesh = mesh::build(&relief, &photo, &buildings, &area);
 
     let output = args
         .output
@@ -89,7 +90,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     ply::write(&output, &scene)?;
     let glb_output = output.with_extension("glb");
-    glb::write(&glb_output, &mesh, &photo.jpeg)?;
+    glb::write(&glb_output, &mesh, &photo)?;
     println!("wrote {} (points) and {} (mesh)", output.display(), glb_output.display());
     Ok(())
 }

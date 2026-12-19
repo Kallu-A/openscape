@@ -7,11 +7,6 @@ use std::time::Duration;
 use ureq::Body;
 use ureq::http::Response;
 
-pub struct AerialPhoto {
-    pub jpeg: Vec<u8>,
-    pub pixels: RgbImage,
-}
-
 #[derive(Default)]
 pub struct Building {
     pub rings: Vec<Vec<[f64; 2]>>,
@@ -128,7 +123,7 @@ pub fn buildings(area: &Area) -> Result<Vec<Building>, Box<dyn Error>> {
         .collect())
 }
 
-pub fn aerial_photo(area: &Area) -> Result<AerialPhoto, Box<dyn Error>> {
+pub fn aerial_photo(area: &Area) -> Result<RgbImage, Box<dyn Error>> {
     let side = ((area.max_x - area.min_x) / 0.2).round().clamp(1.0, 5000.0) as u32;
     let bbox = format!("{},{},{},{}", area.min_x, area.min_y, area.max_x, area.max_y);
     let size = side.to_string();
@@ -147,8 +142,7 @@ pub fn aerial_photo(area: &Area) -> Result<AerialPhoto, Box<dyn Error>> {
             .call()
     })?;
     let jpeg = response.body_mut().with_config().limit(u64::MAX).read_to_vec()?;
-    let pixels = image::load_from_memory_with_format(&jpeg, ImageFormat::Jpeg)?.to_rgb8();
-    Ok(AerialPhoto { jpeg, pixels })
+    Ok(image::load_from_memory_with_format(&jpeg, ImageFormat::Jpeg)?.to_rgb8())
 }
 
 pub fn call(
