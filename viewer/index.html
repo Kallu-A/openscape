@@ -37,6 +37,7 @@
   <button id="sky" disabled>Night sky</button>
   <button id="walk" disabled>Walk (F)</button>
   <button id="measure" disabled>Measure (M)</button>
+  <button id="landscape" disabled class="active">Landscape</button>
   <button id="haze" disabled>Haze</button>
   <button id="edge" disabled class="active">Detail edge</button>
   <p id="status">Drop a GLB made by openscape, or a tiles folder with its scene.json, anywhere.</p>
@@ -78,7 +79,7 @@ const ATMOSPHERES = {
 };
 
 const panel = Object.fromEntries(
-  ['file', 'folder', 'address', 'go', 'search', 'sky', 'walk', 'measure', 'haze', 'edge', 'status', 'help', 'info'].map((id) => [id, document.getElementById(id)]),
+  ['file', 'folder', 'address', 'go', 'search', 'sky', 'walk', 'measure', 'landscape', 'haze', 'edge', 'status', 'help', 'info'].map((id) => [id, document.getElementById(id)]),
 );
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -131,6 +132,7 @@ let info = { origin: null, country: null, night: false, winter: false };
 let hasHorizon = false;
 let haze = false;
 let edgeShown = true;
+let landscapeShown = true;
 const LANDSCAPE_TINT = new THREE.Color(0.78, 0.84, 0.95);
 let framed = false;
 let triangles = 0;
@@ -222,7 +224,7 @@ function drawEdge() {
     edge.geometry.dispose();
     edge = null;
   }
-  if (!edgeShown || !hasHorizon) return;
+  if (!edgeShown || !hasHorizon || !landscapeShown) return;
   const box = detailedBox();
   if (box.isEmpty()) return;
   const inset = 0.5;
@@ -273,7 +275,7 @@ function showStatus() {
 }
 
 function enableControls() {
-  for (const control of [panel.sky, panel.walk, panel.measure, panel.haze, panel.edge, panel.address, panel.go]) control.disabled = false;
+  for (const control of [panel.sky, panel.walk, panel.measure, panel.landscape, panel.haze, panel.edge, panel.address, panel.go]) control.disabled = false;
   panel.help.hidden = false;
 }
 
@@ -290,6 +292,7 @@ function add(gltf, { landscape = false } = {}) {
     triangles += (object.geometry.index?.count ?? object.geometry.attributes.position.count) / 3;
     if (isLandscape(object)) {
       object.material.color.multiply(LANDSCAPE_TINT);
+      object.visible = landscapeShown;
       hasHorizon = true;
     }
   });
@@ -423,6 +426,14 @@ panel.haze.addEventListener('click', () => {
   panel.haze.classList.toggle('active', haze);
   fitFog();
 });
+panel.landscape.addEventListener('click', () => {
+  landscapeShown = !landscapeShown;
+  panel.landscape.classList.toggle('active', landscapeShown);
+  world.traverse((object) => {
+    if (isLandscape(object)) object.visible = landscapeShown;
+  });
+  drawEdge();
+});
 panel.edge.addEventListener('click', () => {
   edgeShown = !edgeShown;
   panel.edge.classList.toggle('active', edgeShown);
@@ -493,7 +504,7 @@ const pointer = new THREE.Vector2();
 function hitUnder(event) {
   pointer.set((event.clientX / window.innerWidth) * 2 - 1, -(event.clientY / window.innerHeight) * 2 + 1);
   raycaster.setFromCamera(pointer, camera);
-  return raycaster.intersectObject(world, true)[0];
+  return raycaster.intersectObject(world, true).find((hit) => hit.object.visible);
 }
 
 let measuring = false;
@@ -572,7 +583,7 @@ down.firstHitOnly = true;
 down.ray.direction.set(0, -1, 0);
 function groundBelow(x, z, from) {
   down.ray.origin.set(x, from, z);
-  const hit = down.intersectObject(world, true)[0];
+  const hit = down.intersectObject(world, true).find((hit) => hit.object.visible);
   return hit ? hit.point.y : null;
 }
 

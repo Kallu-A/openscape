@@ -25,6 +25,7 @@ struct Surface<'a> {
     uvs: Option<&'a [[f32; 2]]>,
     colors: Option<&'a [[f32; 3]]>,
     texture: Option<usize>,
+    landscape: bool,
 }
 
 struct GroundPart {
@@ -151,6 +152,7 @@ struct Document {
     textures: Vec<Value>,
     materials: Vec<Value>,
     primitives: Vec<Value>,
+    landscape: Vec<Value>,
 }
 
 impl Document {
@@ -253,7 +255,12 @@ impl Document {
                 "extensions": { "KHR_materials_unlit": {} },
             }));
             let material = self.materials.len() - 1;
-            self.primitives.push(json!({ "attributes": attributes, "indices": indices, "material": material }));
+            let primitive = json!({ "attributes": attributes, "indices": indices, "material": material });
+            if surface.landscape {
+                self.landscape.push(primitive);
+            } else {
+                self.primitives.push(primitive);
+            }
         }
     }
 
@@ -261,14 +268,22 @@ impl Document {
         while self.bin.len() % 4 != 0 {
             self.bin.push(0);
         }
+        let mut meshes = Vec::new();
+        let mut nodes = Vec::new();
+        for (name, primitives) in [("scene", &self.primitives), ("landscape", &self.landscape)] {
+            if !primitives.is_empty() {
+                meshes.push(json!({ "name": name, "primitives": primitives }));
+                nodes.push(json!({ "mesh": meshes.len() - 1, "name": name, "scale": [scale, scale, scale] }));
+            }
+        }
         let document = json!({
             "asset": { "version": "2.0", "generator": "openscape", "copyright": credit },
             "extensionsUsed": ["KHR_materials_unlit", "KHR_mesh_quantization", "KHR_texture_transform"],
             "extensionsRequired": ["KHR_mesh_quantization", "KHR_texture_transform"],
             "scene": 0,
-            "scenes": [{ "nodes": [0], "extras": extras }],
-            "nodes": [{ "mesh": 0, "name": "scene", "scale": [scale, scale, scale] }],
-            "meshes": [{ "primitives": self.primitives }],
+            "scenes": [{ "nodes": (0..nodes.len()).collect::<Vec<_>>(), "extras": extras }],
+            "nodes": nodes,
+            "meshes": meshes,
             "materials": self.materials,
             "textures": self.textures,
             "images": self.images,
@@ -354,6 +369,7 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
             uvs: Some(&part.uvs),
             colors: Some(&part.colors),
             texture: Some(document.texture(&bytes?, "image/jpeg", PHOTO_SAMPLER)),
+            landscape: false,
         });
     }
     if let Some(horizon) = &mesh.horizon {
@@ -364,6 +380,7 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
             uvs: Some(&horizon.uvs),
             colors: Some(&horizon.colors),
             texture: Some(document.texture(&jpeg(&horizon.photo)?, "image/jpeg", PHOTO_SAMPLER)),
+            landscape: true,
         });
     }
     surfaces.push(Surface {
@@ -373,6 +390,7 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
         uvs: None,
         colors: Some(&mesh.painted_colors),
         texture: None,
+        landscape: false,
     });
     for (facade, png) in mesh.facades.iter().zip(pngs) {
         surfaces.push(Surface {
@@ -382,6 +400,7 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
             uvs: Some(&facade.uvs),
             colors: Some(&facade.colors),
             texture: Some(document.texture(&png?, "image/png", FACADE_SAMPLER)),
+            landscape: false,
         });
     }
 
@@ -402,7 +421,7 @@ mod tests {
     use super::*;
     use crate::building::Material;
     use crate::facades::{Look, Openings};
-    use crate::mesh::{FacadeSurface, Footprint};
+    use crate::mesh::{FacadeSurface, Footprint, Horizon};
 
     fn square_on(photo_side: u32) -> (Mesh, RgbImage) {
         let mesh = Mesh {
@@ -462,6 +481,25 @@ mod tests {
         assert_eq!(extras["buildings"][0]["usage"], "Résidentiel");
         assert_eq!(extras["buildings"][0]["ring"][1][0], 10.0);
         assert_eq!(extras["buildings"][0]["top"], 16.0);
+    }
+
+    #[test]
+    fn the_landscape_comes_as_its_own_object_so_an_import_can_leave_it_out() {
+        let (mut mesh, photo) = square_on(4);
+        mesh.horizon = Some(Horizon {
+            photo: RgbImage::new(2, 2),
+            positions: vec![[0.0, 0.0, 0.0], [500.0, 0.0, 0.0], [0.0, 500.0, 0.0]],
+            uvs: vec![[0.0, 0.0]; 3],
+            colors: vec![[1.0; 3]; 3],
+            triangles: vec![[0, 1, 2]],
+        });
+
+        let json = json_of(&glb_bytes(&mesh, &photo).unwrap());
+
+        let names: Vec<&str> = json["nodes"].as_array().unwrap().iter().map(|node| node["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["scene", "landscape"]);
+        assert_eq!(json["meshes"][1]["primitives"].as_array().unwrap().len(), 1);
+        assert_eq!(json["scenes"][0]["nodes"], json!([0, 1]));
     }
 
     #[test]

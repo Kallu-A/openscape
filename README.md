@@ -9,7 +9,7 @@ openscape "place du capitole toulouse" --radius 100 --winter
 openscape "place du capitole toulouse" --radius 500 --tiles --no-horizon
 ```
 
-`--country` picks the country whose data sources to use (`fr`, the default, is the only one so far); `--night` and `--winter` can go together; `--no-horizon` leaves out the landscape around; `--tiles` writes the scene as 200 m tiles plus a `scene.json` the viewer loads progressively, nearest first, instead of one GLB.
+`--country` picks the country whose data sources to use (`fr`, the default, is the only one so far); `--night` and `--winter` can go together; `--no-horizon` leaves out the landscape around (otherwise it comes as its own `landscape` object in the GLB, which Blender, Godot or Unity list apart, so it can be hidden or deleted after import, and the viewer's Landscape button hides it); `--tiles` writes the scene as 200 m tiles plus a `scene.json` the viewer loads progressively, nearest first, instead of one GLB.
 
 Two files land in `res/` (or wherever `-o` says):
 
