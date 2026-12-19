@@ -40,7 +40,9 @@ pub trait Country: Sync {
 pub fn named(name: &str) -> crate::Result<Box<dyn Country>> {
     match name.to_lowercase().as_str() {
         "fr" | "france" => Ok(Box::new(france::France)),
-        other => Err(format!("no data sources for the country \"{other}\" yet, only fr (France)").into()),
+        other => {
+            Err(format!("no data sources for the country \"{other}\" yet, only fr (France)").into())
+        }
     }
 }
 

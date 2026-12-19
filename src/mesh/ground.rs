@@ -3,7 +3,13 @@ use crate::grid::Grid;
 use crate::relief::Lamp;
 use std::f64::consts::PI;
 
-pub(super) fn cells_near_lamps(lamps: &[Lamp], first: [f64; 3], step: f64, columns: usize, rows: usize) -> Vec<bool> {
+pub(super) fn cells_near_lamps(
+    lamps: &[Lamp],
+    first: [f64; 3],
+    step: f64,
+    columns: usize,
+    rows: usize,
+) -> Vec<bool> {
     let (cell_columns, cell_rows) = (columns - 1, rows - 1);
     let mut near = vec![false; cell_columns * cell_rows];
     let reach = ((LAMP_REACH as f64 + 1.0) / step).ceil() as i64;
@@ -21,7 +27,13 @@ pub(super) fn cells_near_lamps(lamps: &[Lamp], first: [f64; 3], step: f64, colum
     near
 }
 
-pub(super) fn merge_flat_ground(mesh: &mut Mesh, columns: usize, rows: usize, ground_cells: &[bool], keep_fine: &[bool]) {
+pub(super) fn merge_flat_ground(
+    mesh: &mut Mesh,
+    columns: usize,
+    rows: usize,
+    ground_cells: &[bool],
+    keep_fine: &[bool],
+) {
     let (cell_columns, cell_rows) = (columns - 1, rows - 1);
     let vertex = |column: usize, row: usize| row * columns + column;
     let tolerance = [1e-3, 1e-3, 1e-3, 1e-5, 1e-5, 2e-3, 2e-3, 2e-3];
@@ -63,10 +75,14 @@ pub(super) fn merge_flat_ground(mesh: &mut Mesh, columns: usize, rows: usize, gr
             };
             let (mut end_column, mut end_row) = (column + 1, row + 1);
             if flat(column, row) {
-                while end_column < cell_columns && end_column - column < 48 && flat(end_column, row) {
+                while end_column < cell_columns && end_column - column < 48 && flat(end_column, row)
+                {
                     end_column += 1;
                 }
-                while end_row < cell_rows && end_row - row < 48 && (column..end_column).all(|c| flat(c, end_row)) {
+                while end_row < cell_rows
+                    && end_row - row < 48
+                    && (column..end_column).all(|c| flat(c, end_row))
+                {
                     end_row += 1;
                 }
             }
@@ -81,9 +97,13 @@ pub(super) fn merge_flat_ground(mesh: &mut Mesh, columns: usize, rows: usize, gr
 
     for (column, row, end_column, end_row) in patches {
         if (end_column - column) * (end_row - row) == 1 {
-            let [a, b, c, d] =
-                [vertex(column, row), vertex(column + 1, row), vertex(column + 1, row + 1), vertex(column, row + 1)]
-                    .map(|index| index as u32);
+            let [a, b, c, d] = [
+                vertex(column, row),
+                vertex(column + 1, row),
+                vertex(column + 1, row + 1),
+                vertex(column, row + 1),
+            ]
+            .map(|index| index as u32);
             mesh.ground_triangles.push([a, b, c]);
             mesh.ground_triangles.push([a, c, d]);
             continue;
@@ -95,11 +115,16 @@ pub(super) fn merge_flat_ground(mesh: &mut Mesh, columns: usize, rows: usize, gr
             vertex(column, end_row),
         ];
         let center = mesh.ground_positions.len() as u32;
-        let average = |values: [[f32; 3]; 4]| [0, 1, 2].map(|k| values.iter().map(|value| value[k]).sum::<f32>() / 4.0);
-        mesh.ground_positions.push(average(corners.map(|index| mesh.ground_positions[index])));
-        mesh.ground_colors.push(average(corners.map(|index| mesh.ground_colors[index])));
+        let average = |values: [[f32; 3]; 4]| {
+            [0, 1, 2].map(|k| values.iter().map(|value| value[k]).sum::<f32>() / 4.0)
+        };
+        mesh.ground_positions
+            .push(average(corners.map(|index| mesh.ground_positions[index])));
+        mesh.ground_colors
+            .push(average(corners.map(|index| mesh.ground_colors[index])));
         let uvs = corners.map(|index| mesh.ground_uvs[index]);
-        mesh.ground_uvs.push([0, 1].map(|k| uvs.iter().map(|uv| uv[k]).sum::<f32>() / 4.0));
+        mesh.ground_uvs
+            .push([0, 1].map(|k| uvs.iter().map(|uv| uv[k]).sum::<f32>() / 4.0));
 
         let ring: Vec<u32> = (column..end_column)
             .map(|c| vertex(c, row))
@@ -109,7 +134,8 @@ pub(super) fn merge_flat_ground(mesh: &mut Mesh, columns: usize, rows: usize, gr
             .map(|index| index as u32)
             .collect();
         for (index, &from) in ring.iter().enumerate() {
-            mesh.ground_triangles.push([center, from, ring[(index + 1) % ring.len()]]);
+            mesh.ground_triangles
+                .push([center, from, ring[(index + 1) % ring.len()]]);
         }
     }
 }
@@ -138,7 +164,10 @@ pub(super) fn openness(surface: &Grid, x: f64, y: f64, z: f64) -> f64 {
             let angle = direction as f64 * PI / 4.0;
             let steepest = [1.0, 2.0, 4.0, 8.0]
                 .iter()
-                .map(|&distance| (surface.at(x + angle.cos() * distance, y + angle.sin() * distance) - z) / distance)
+                .map(|&distance| {
+                    (surface.at(x + angle.cos() * distance, y + angle.sin() * distance) - z)
+                        / distance
+                })
                 .filter(|slope| !slope.is_nan())
                 .fold(0.0, f64::max);
             steepest.atan() / (PI / 2.0)
@@ -151,7 +180,11 @@ pub(super) fn add_plinth(mesh: &mut Mesh, columns: usize, rows: usize) {
     let base = -3.0;
     let border: Vec<usize> = (0..columns)
         .chain((1..rows).map(|row| row * columns + columns - 1))
-        .chain((0..columns - 1).rev().map(|column| (rows - 1) * columns + column))
+        .chain(
+            (0..columns - 1)
+                .rev()
+                .map(|column| (rows - 1) * columns + column),
+        )
         .chain((1..rows - 1).rev().map(|row| row * columns))
         .collect();
 
@@ -169,7 +202,10 @@ pub(super) fn add_plinth(mesh: &mut Mesh, columns: usize, rows: usize) {
         mesh.painted_triangles.push([top, bottom, next_bottom]);
         mesh.painted_triangles.push([top, next_bottom, next_top]);
     }
-    let corners = [0, columns - 1, columns + rows - 2, 2 * columns + rows - 3].map(|corner| first + 2 * corner as u32 + 1);
-    mesh.painted_triangles.push([corners[0], corners[2], corners[1]]);
-    mesh.painted_triangles.push([corners[0], corners[3], corners[2]]);
+    let corners = [0, columns - 1, columns + rows - 2, 2 * columns + rows - 3]
+        .map(|corner| first + 2 * corner as u32 + 1);
+    mesh.painted_triangles
+        .push([corners[0], corners[2], corners[1]]);
+    mesh.painted_triangles
+        .push([corners[0], corners[3], corners[2]]);
 }

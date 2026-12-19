@@ -43,7 +43,8 @@ pub fn find(relief: &Relief) -> Vec<Tree> {
     let mut trees: Vec<Tree> = Vec::new();
     for candidate in candidates {
         let apart = trees.iter().all(|tree| {
-            (tree.x - candidate.x).hypot(tree.y - candidate.y) > 0.8 * (tree.crown_radius + candidate.crown_radius)
+            (tree.x - candidate.x).hypot(tree.y - candidate.y)
+                > 0.8 * (tree.crown_radius + candidate.crown_radius)
         });
         if apart {
             trees.push(candidate);
@@ -100,11 +101,17 @@ mod tests {
             for j in 0..160 {
                 let x = -20.0 + (i as f64 + 0.5) * 0.25;
                 let y = -20.0 + (j as f64 + 0.5) * 0.25;
-                points.push(LidarPoint { position: [x, y, 0.0], class: 2 });
+                points.push(LidarPoint {
+                    position: [x, y, 0.0],
+                    class: 2,
+                });
                 for center in [-8.0, 8.0] {
                     let distance = (x - center).hypot(y);
                     if distance < 3.0 {
-                        points.push(LidarPoint { position: [x, y, 12.0 - distance], class: 5 });
+                        points.push(LidarPoint {
+                            position: [x, y, 12.0 - distance],
+                            class: 5,
+                        });
                     }
                 }
             }
@@ -114,7 +121,11 @@ mod tests {
         let trees = find(&Relief::measure(&points, &photo, &[], &area));
 
         assert_eq!(trees.len(), 2);
-        assert!(trees.iter().all(|tree| (tree.height - 12.0).abs() < 0.5 && tree.y.abs() < 0.5));
+        assert!(
+            trees
+                .iter()
+                .all(|tree| (tree.height - 12.0).abs() < 0.5 && tree.y.abs() < 0.5)
+        );
     }
 
     #[test]
@@ -125,14 +136,23 @@ mod tests {
             for j in 0..160 {
                 let x = -20.0 + (i as f64 + 0.5) * 0.25;
                 let y = -20.0 + (j as f64 + 0.5) * 0.25;
-                points.push(LidarPoint { position: [x, y, 0.0], class: 2 });
+                points.push(LidarPoint {
+                    position: [x, y, 0.0],
+                    class: 2,
+                });
                 let fir = (x + 8.0).hypot(y);
                 if fir < 4.0 {
-                    points.push(LidarPoint { position: [x, y, 15.0 - 2.5 * fir], class: 5 });
+                    points.push(LidarPoint {
+                        position: [x, y, 15.0 - 2.5 * fir],
+                        class: 5,
+                    });
                 }
                 let oak = (x - 8.0).hypot(y);
                 if oak < 4.0 {
-                    points.push(LidarPoint { position: [x, y, 12.0 - oak * oak / 8.0], class: 5 });
+                    points.push(LidarPoint {
+                        position: [x, y, 12.0 - oak * oak / 8.0],
+                        class: 5,
+                    });
                 }
             }
         }
@@ -155,9 +175,15 @@ mod tests {
                 let x = -10.0 + (i as f64 + 0.5) * 0.25;
                 let y = -10.0 + (j as f64 + 0.5) * 0.25;
                 let (z, class) = if x >= 2.0 { (15.0, 6) } else { (0.0, 2) };
-                points.push(LidarPoint { position: [x, y, z], class });
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
                 if x.hypot(y) < 3.0 && x < 2.0 {
-                    points.push(LidarPoint { position: [x, y, 12.0 - x.hypot(y)], class: 5 });
+                    points.push(LidarPoint {
+                        position: [x, y, 12.0 - x.hypot(y)],
+                        class: 5,
+                    });
                 }
             }
         }

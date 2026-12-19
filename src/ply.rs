@@ -46,14 +46,26 @@ mod tests {
     #[test]
     fn the_file_announces_every_point_then_holds_its_position_normal_and_color() {
         let points = [
-            ColoredPoint { position: [0.0, 1.0, 2.0], normal: [0.0, 0.0, 1.0], color: [10, 20, 30] },
-            ColoredPoint { position: [3.0, 4.0, 5.0], normal: [1.0, 0.0, 0.0], color: [40, 50, 60] },
+            ColoredPoint {
+                position: [0.0, 1.0, 2.0],
+                normal: [0.0, 0.0, 1.0],
+                color: [10, 20, 30],
+            },
+            ColoredPoint {
+                position: [3.0, 4.0, 5.0],
+                normal: [1.0, 0.0, 0.0],
+                color: [40, 50, 60],
+            },
         ];
         let mut bytes = Vec::new();
 
         write_to(&mut bytes, &points, "IGN").unwrap();
 
-        let header_end = bytes.windows(11).position(|window| window == b"end_header\n").unwrap() + 11;
+        let header_end = bytes
+            .windows(11)
+            .position(|window| window == b"end_header\n")
+            .unwrap()
+            + 11;
         let header = String::from_utf8_lossy(&bytes[..header_end]);
         assert!(header.contains("element vertex 2\n"));
         assert_eq!(bytes.len() - header_end, 2 * 27);

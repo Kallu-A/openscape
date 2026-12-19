@@ -39,8 +39,16 @@ pub fn read_points(url: &str, area: &Area) -> crate::Result<Vec<LidarPoint>> {
     let mut reader = CopcReader::new(RangeReader::open(url)?)?;
     let tile = reader.header().bounds();
     let bounds = Bounds {
-        min: Vector { x: area.min_x, y: area.min_y, z: tile.min.z },
-        max: Vector { x: area.max_x, y: area.max_y, z: tile.max.z },
+        min: Vector {
+            x: area.min_x,
+            y: area.min_y,
+            z: tile.min.z,
+        },
+        max: Vector {
+            x: area.max_x,
+            y: area.max_y,
+            z: tile.max.z,
+        },
     };
     let mut points = Vec::new();
     for point in reader.points(LodSelection::All, BoundsSelection::Within(bounds))? {
@@ -49,12 +57,20 @@ pub fn read_points(url: &str, area: &Area) -> crate::Result<Vec<LidarPoint>> {
         if matches!(class, 7 | 18 | 65 | 66) {
             continue;
         }
-        points.push(LidarPoint { position: [point.x, point.y, point.z], class });
+        points.push(LidarPoint {
+            position: [point.x, point.y, point.z],
+            class,
+        });
     }
     Ok(points)
 }
 
-pub fn colorize(points: &[LidarPoint], photo: &RgbImage, area: &Area, relief: &Relief) -> Vec<ColoredPoint> {
+pub fn colorize(
+    points: &[LidarPoint],
+    photo: &RgbImage,
+    area: &Area,
+    relief: &Relief,
+) -> Vec<ColoredPoint> {
     let center_x = (area.min_x + area.max_x) / 2.0;
     let center_y = (area.min_y + area.max_y) / 2.0;
     points
@@ -63,15 +79,29 @@ pub fn colorize(points: &[LidarPoint], photo: &RgbImage, area: &Area, relief: &R
             let [x, y, z] = point.position;
             let (color, normal) = if relief.seen_on_photo(point.position, 0.5) {
                 let [photo_x, photo_y] = relief.on_photo(point.position);
-                (photo_color(photo, area, photo_x, photo_y), surface_normal(&relief.top, x, y))
+                (
+                    photo_color(photo, area, photo_x, photo_y),
+                    surface_normal(&relief.top, x, y),
+                )
             } else {
                 let facing = outward(&relief.top, x, y);
                 let light = sunlight(facing);
-                let color = relief.hidden_color(point.class, x, y).map(|channel| (channel * light).min(255.0).round() as u8);
-                (color, facing.map_or([0.0, 0.0, 1.0], |[east, north]| [east as f32, north as f32, 0.0]))
+                let color = relief
+                    .hidden_color(point.class, x, y)
+                    .map(|channel| (channel * light).min(255.0).round() as u8);
+                (
+                    color,
+                    facing.map_or([0.0, 0.0, 1.0], |[east, north]| {
+                        [east as f32, north as f32, 0.0]
+                    }),
+                )
             };
             ColoredPoint {
-                position: [(x - center_x) as f32, (y - center_y) as f32, (z - relief.lowest) as f32],
+                position: [
+                    (x - center_x) as f32,
+                    (y - center_y) as f32,
+                    (z - relief.lowest) as f32,
+                ],
                 normal,
                 color,
             }
@@ -93,7 +123,11 @@ fn surface_normal(top: &Grid, x: f64, y: f64) -> [f32; 3] {
     let slope_north = (top.at(x, y + step) - top.at(x, y - step)) / (2.0 * step);
     if slope_east.hypot(slope_north) < 2.0 {
         let length = (slope_east * slope_east + slope_north * slope_north + 1.0).sqrt();
-        [(-slope_east / length) as f32, (-slope_north / length) as f32, (1.0 / length) as f32]
+        [
+            (-slope_east / length) as f32,
+            (-slope_north / length) as f32,
+            (1.0 / length) as f32,
+        ]
     } else {
         [0.0, 0.0, 1.0]
     }
@@ -110,9 +144,17 @@ mod tests {
         let mut photo = RgbImage::from_pixel(20, 20, Rgb([0, 0, 0]));
         photo.put_pixel(15, 4, Rgb([200, 80, 40]));
 
-        let points = [LidarPoint { position: [1005.5, 2005.5, 150.0], class: 2 }];
+        let points = [LidarPoint {
+            position: [1005.5, 2005.5, 150.0],
+            class: 2,
+        }];
 
-        let scene = colorize(&points, &photo, &area, &Relief::measure(&points, &photo, &[], &area));
+        let scene = colorize(
+            &points,
+            &photo,
+            &area,
+            &Relief::measure(&points, &photo, &[], &area),
+        );
 
         assert_eq!(scene[0].color, [200, 80, 40]);
     }
@@ -122,11 +164,22 @@ mod tests {
         let area = Area::around(1000.0, 2000.0, 10.0);
         let photo = RgbImage::new(4, 4);
         let points = [
-            LidarPoint { position: [1002.0, 1997.0, 150.0], class: 6 },
-            LidarPoint { position: [1000.0, 2000.0, 140.0], class: 2 },
+            LidarPoint {
+                position: [1002.0, 1997.0, 150.0],
+                class: 6,
+            },
+            LidarPoint {
+                position: [1000.0, 2000.0, 140.0],
+                class: 2,
+            },
         ];
 
-        let scene = colorize(&points, &photo, &area, &Relief::measure(&points, &photo, &[], &area));
+        let scene = colorize(
+            &points,
+            &photo,
+            &area,
+            &Relief::measure(&points, &photo, &[], &area),
+        );
 
         assert_eq!(scene[0].position, [2.0, -3.0, 10.0]);
         assert_eq!(scene[1].position, [0.0, 0.0, 0.0]);
@@ -142,12 +195,23 @@ mod tests {
                 let x = -10.0 + (i as f64 + 0.5) * 0.25;
                 let y = -10.0 + (j as f64 + 0.5) * 0.25;
                 let (z, class) = if x < 0.0 { (10.0, 6) } else { (0.0, 2) };
-                points.push(LidarPoint { position: [x, y, z], class });
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
             }
         }
-        points.push(LidarPoint { position: [-0.1, 0.1, 4.0], class: 6 });
+        points.push(LidarPoint {
+            position: [-0.1, 0.1, 4.0],
+            class: 6,
+        });
 
-        let scene = colorize(&points, &photo, &area, &Relief::measure(&points, &photo, &[], &area));
+        let scene = colorize(
+            &points,
+            &photo,
+            &area,
+            &Relief::measure(&points, &photo, &[], &area),
+        );
 
         assert_eq!(scene[0].color, [255, 0, 0]);
         assert_ne!(scene[points.len() - 1].color, [255, 0, 0]);

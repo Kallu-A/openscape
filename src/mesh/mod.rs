@@ -85,11 +85,21 @@ const LAMP_HEAD_VERTICES: u32 = 24;
 pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &Area) -> Mesh {
     let surface = &relief.surface;
     let columns = surface.columns();
-    let origin = [(area.min_x + area.max_x) / 2.0, (area.min_y + area.max_y) / 2.0, relief.lowest];
-    let corners: Vec<[f64; 3]> = surface.cell_centers().map(|(x, y)| [x, y, surface.at(x, y)]).collect();
+    let origin = [
+        (area.min_x + area.max_x) / 2.0,
+        (area.min_y + area.max_y) / 2.0,
+        relief.lowest,
+    ];
+    let corners: Vec<[f64; 3]> = surface
+        .cell_centers()
+        .map(|(x, y)| [x, y, surface.at(x, y)])
+        .collect();
 
     let outlines = Outlines::new(buildings);
-    let styles: Vec<Style> = buildings.iter().map(|building| Style::of(Some(building))).collect();
+    let styles: Vec<Style> = buildings
+        .iter()
+        .map(|building| Style::of(Some(building)))
+        .collect();
     let bases: Vec<f64> = buildings
         .iter()
         .map(|building| {
@@ -126,7 +136,11 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
         .par_iter()
         .map(|&[x, y, z]| {
             let light = ground::openness(surface, x, y, z);
-            let tint = if relief.water.at(x, y).is_nan() { [1.0, 1.0, 1.0] } else { [0.9, 0.96, 1.0] };
+            let tint = if relief.water.at(x, y).is_nan() {
+                [1.0, 1.0, 1.0]
+            } else {
+                [0.9, 0.96, 1.0]
+            };
             tint.map(|channel| (channel * light) as f32)
         })
         .collect();
@@ -147,11 +161,21 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
             .iter()
             .enumerate()
             .map(|(index, building)| {
-                let base = if bases[index].is_finite() { bases[index] } else { relief.lowest };
-                let top = if tops[index].is_finite() { tops[index] } else { base + building.height.unwrap_or(6.0) };
+                let base = if bases[index].is_finite() {
+                    bases[index]
+                } else {
+                    relief.lowest
+                };
+                let top = if tops[index].is_finite() {
+                    tops[index]
+                } else {
+                    base + building.height.unwrap_or(6.0)
+                };
                 Footprint {
                     ring: building.rings.first().map_or_else(Vec::new, |ring| {
-                        ring.iter().map(|&[x, y]| [(x - origin[0]) as f32, (y - origin[1]) as f32]).collect()
+                        ring.iter()
+                            .map(|&[x, y]| [(x - origin[0]) as f32, (y - origin[1]) as f32])
+                            .collect()
                     }),
                     base: (base - origin[2]) as f32,
                     top: (top - origin[2]) as f32,
@@ -162,7 +186,11 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
                 }
             })
             .collect(),
-        lamps: relief.lamps.iter().map(|lamp| local([lamp.x, lamp.y, lamp.ground], origin)).collect(),
+        lamps: relief
+            .lamps
+            .iter()
+            .map(|lamp| local([lamp.x, lamp.y, lamp.ground], origin))
+            .collect(),
         origin,
         ..Mesh::default()
     };
@@ -190,9 +218,21 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
         }
     }
 
-    let near_lamp = ground::cells_near_lamps(&relief.lamps, corners[0], surface.cell_size(), columns, surface.rows());
+    let near_lamp = ground::cells_near_lamps(
+        &relief.lamps,
+        corners[0],
+        surface.cell_size(),
+        columns,
+        surface.rows(),
+    );
     ground::add_plinth(&mut mesh, columns, surface.rows());
-    ground::merge_flat_ground(&mut mesh, columns, surface.rows(), &ground_cells, &near_lamp);
+    ground::merge_flat_ground(
+        &mut mesh,
+        columns,
+        surface.rows(),
+        &ground_cells,
+        &near_lamp,
+    );
     ground::drop_unused_ground_vertices(&mut mesh);
 
     for chimney in &relief.chimneys {
@@ -215,24 +255,32 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
 }
 
 fn local([x, y, z]: [f64; 3], origin: [f64; 3]) -> [f32; 3] {
-    [(x - origin[0]) as f32, (y - origin[1]) as f32, (z - origin[2]) as f32]
+    [
+        (x - origin[0]) as f32,
+        (y - origin[1]) as f32,
+        (z - origin[2]) as f32,
+    ]
 }
 
 fn paint(mesh: &mut Mesh, position: [f32; 3], color: [f64; 3]) {
     mesh.painted_positions.push(position);
-    mesh.painted_colors.push(color.map(|channel| (channel / 255.0).clamp(0.0, 1.0) as f32));
+    mesh.painted_colors
+        .push(color.map(|channel| (channel / 255.0).clamp(0.0, 1.0) as f32));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::facades::Openings;
     use crate::building::Kind;
+    use crate::facades::Openings;
     use crate::scene::LidarPoint;
     use image::Rgb;
 
     fn walls(mesh: &Mesh) -> Vec<[f32; 3]> {
-        mesh.facades.iter().flat_map(|facade| facade.positions.iter().copied()).collect()
+        mesh.facades
+            .iter()
+            .flat_map(|facade| facade.positions.iter().copied())
+            .collect()
     }
 
     #[test]
@@ -245,11 +293,19 @@ mod tests {
                 let x = -10.0 + (i as f64 + 0.5) * 0.25;
                 let y = -10.0 + (j as f64 + 0.5) * 0.25;
                 let (z, class) = if x < 0.0 { (10.0, 6) } else { (0.0, 2) };
-                points.push(LidarPoint { position: [x, y, z], class });
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
             }
         }
 
-        let mesh = build(&Relief::measure(&points, &photo, &[], &area), &photo, &[], &area);
+        let mesh = build(
+            &Relief::measure(&points, &photo, &[], &area),
+            &photo,
+            &[],
+            &area,
+        );
 
         assert!(!walls(&mesh).is_empty());
         assert!(walls(&mesh).iter().all(|position| position[0].abs() < 1.0));
@@ -269,7 +325,13 @@ mod tests {
     #[test]
     fn a_step_inside_the_roof_is_clad_in_zinc_while_the_street_facades_get_a_door_and_windows() {
         let area = Area::around(0.0, 0.0, 20.0);
-        let outline = vec![vec![[-6.0, -6.0], [6.0, -6.0], [6.0, 6.0], [-6.0, 6.0], [-6.0, -6.0]]];
+        let outline = vec![vec![
+            [-6.0, -6.0],
+            [6.0, -6.0],
+            [6.0, 6.0],
+            [-6.0, 6.0],
+            [-6.0, -6.0],
+        ]];
         let mut points = Vec::new();
         for i in 0..160 {
             for j in 0..160 {
@@ -281,7 +343,10 @@ mod tests {
                     (true, false) => (9.0, 6),
                     _ => (0.0, 2),
                 };
-                points.push(LidarPoint { position: [x, y, z], class });
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
             }
         }
         let photo = RgbImage::from_pixel(160, 160, Rgb([200, 200, 200]));
@@ -294,7 +359,12 @@ mod tests {
         };
         let buildings = [flats];
 
-        let mesh = build(&Relief::measure(&points, &photo, &buildings, &area), &photo, &buildings, &area);
+        let mesh = build(
+            &Relief::measure(&points, &photo, &buildings, &area),
+            &photo,
+            &buildings,
+            &area,
+        );
 
         let heights = |openings: Openings| -> Vec<f32> {
             mesh.facades
@@ -314,7 +384,13 @@ mod tests {
         let area = Area::around(0.0, 0.0, 20.0);
         let (sin, cos) = 0.5_f64.sin_cos();
         let turn = |x: f64, y: f64| [x * cos - y * sin, x * sin + y * cos];
-        let outline = vec![vec![turn(-6.0, -6.0), turn(6.0, -6.0), turn(6.0, 6.0), turn(-6.0, 6.0), turn(-6.0, -6.0)]];
+        let outline = vec![vec![
+            turn(-6.0, -6.0),
+            turn(6.0, -6.0),
+            turn(6.0, 6.0),
+            turn(-6.0, 6.0),
+            turn(-6.0, -6.0),
+        ]];
         let mut points = Vec::new();
         for i in 0..160 {
             for j in 0..160 {
@@ -323,13 +399,24 @@ mod tests {
                 let [along, across] = [x * cos + y * sin, -x * sin + y * cos];
                 let inside = along.abs() < 6.0 && across.abs() < 6.0;
                 let (z, class) = if inside { (10.0, 6) } else { (0.0, 2) };
-                points.push(LidarPoint { position: [x, y, z], class });
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
             }
         }
         let photo = RgbImage::from_pixel(160, 160, Rgb([200, 200, 200]));
-        let buildings = [Building { rings: outline, ..Building::default() }];
+        let buildings = [Building {
+            rings: outline,
+            ..Building::default()
+        }];
 
-        let mesh = build(&Relief::measure(&points, &photo, &buildings, &area), &photo, &buildings, &area);
+        let mesh = build(
+            &Relief::measure(&points, &photo, &buildings, &area),
+            &photo,
+            &buildings,
+            &area,
+        );
 
         assert!(!walls(&mesh).is_empty());
         let off_the_outline: Vec<[f64; 2]> = walls(&mesh)
@@ -341,22 +428,40 @@ mod tests {
                 ]
             })
             .filter(|[along, across]| (along.abs() - 6.0).hypot(across.abs() - 6.0) > 0.75)
-            .filter(|[along, across]| (along.abs() - 6.0).abs() >= 0.01 && (across.abs() - 6.0).abs() >= 0.01)
+            .filter(|[along, across]| {
+                (along.abs() - 6.0).abs() >= 0.01 && (across.abs() - 6.0).abs() >= 0.01
+            })
             .collect();
-        assert!(off_the_outline.is_empty(), "wall corners off the outline: {off_the_outline:?}");
+        assert!(
+            off_the_outline.is_empty(),
+            "wall corners off the outline: {off_the_outline:?}"
+        );
     }
 
     #[test]
     fn a_tall_block_gets_a_cornice_and_a_zinc_mansard_on_its_top_floor() {
         let area = Area::around(0.0, 0.0, 20.0);
-        let outline = vec![vec![[-6.0, -6.0], [6.0, -6.0], [6.0, 6.0], [-6.0, 6.0], [-6.0, -6.0]]];
+        let outline = vec![vec![
+            [-6.0, -6.0],
+            [6.0, -6.0],
+            [6.0, 6.0],
+            [-6.0, 6.0],
+            [-6.0, -6.0],
+        ]];
         let mut points = Vec::new();
         for i in 0..160 {
             for j in 0..160 {
                 let x = -20.0 + (i as f64 + 0.5) * 0.25;
                 let y = -20.0 + (j as f64 + 0.5) * 0.25;
-                let (z, class) = if x.abs() < 6.0 && y.abs() < 6.0 { (15.0, 6) } else { (0.0, 2) };
-                points.push(LidarPoint { position: [x, y, z], class });
+                let (z, class) = if x.abs() < 6.0 && y.abs() < 6.0 {
+                    (15.0, 6)
+                } else {
+                    (0.0, 2)
+                };
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
             }
         }
         let photo = RgbImage::from_pixel(160, 160, Rgb([200, 200, 200]));
@@ -369,7 +474,12 @@ mod tests {
         };
         let buildings = [block];
 
-        let mesh = build(&Relief::measure(&points, &photo, &buildings, &area), &photo, &buildings, &area);
+        let mesh = build(
+            &Relief::measure(&points, &photo, &buildings, &area),
+            &photo,
+            &buildings,
+            &area,
+        );
 
         let heights = |openings: Openings| -> Vec<f32> {
             mesh.facades
@@ -382,20 +492,37 @@ mod tests {
         let cornice = heights(Openings::Blind);
         assert!(!mansard.is_empty() && mansard.iter().all(|&z| z >= 11.99));
         assert!(!cornice.is_empty() && cornice.iter().all(|&z| (11.49..=12.01).contains(&z)));
-        assert!(heights(Openings::Windows).iter().all(|&z| (2.99..=11.51).contains(&z)));
+        assert!(
+            heights(Openings::Windows)
+                .iter()
+                .all(|&z| (2.99..=11.51).contains(&z))
+        );
     }
 
     #[test]
     fn shopfronts_fill_the_ground_floor_and_windows_the_floors_above() {
         let area = Area::around(0.0, 0.0, 20.0);
-        let outline = vec![vec![[-6.0, -6.0], [6.0, -6.0], [6.0, 6.0], [-6.0, 6.0], [-6.0, -6.0]]];
+        let outline = vec![vec![
+            [-6.0, -6.0],
+            [6.0, -6.0],
+            [6.0, 6.0],
+            [-6.0, 6.0],
+            [-6.0, -6.0],
+        ]];
         let mut points = Vec::new();
         for i in 0..160 {
             for j in 0..160 {
                 let x = -20.0 + (i as f64 + 0.5) * 0.25;
                 let y = -20.0 + (j as f64 + 0.5) * 0.25;
-                let (z, class) = if x.abs() < 6.0 && y.abs() < 6.0 { (9.0, 6) } else { (0.0, 2) };
-                points.push(LidarPoint { position: [x, y, z], class });
+                let (z, class) = if x.abs() < 6.0 && y.abs() < 6.0 {
+                    (9.0, 6)
+                } else {
+                    (0.0, 2)
+                };
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
             }
         }
         let photo = RgbImage::from_pixel(160, 160, Rgb([200, 200, 200]));
@@ -408,7 +535,12 @@ mod tests {
         };
         let buildings = [shop];
 
-        let mesh = build(&Relief::measure(&points, &photo, &buildings, &area), &photo, &buildings, &area);
+        let mesh = build(
+            &Relief::measure(&points, &photo, &buildings, &area),
+            &photo,
+            &buildings,
+            &area,
+        );
 
         let heights = |openings: Openings| -> Vec<f32> {
             mesh.facades
@@ -430,12 +562,21 @@ mod tests {
         let points: Vec<LidarPoint> = (0..80)
             .flat_map(|i| (0..80).map(move |j| (i, j)))
             .map(|(i, j)| LidarPoint {
-                position: [-10.0 + (i as f64 + 0.5) * 0.25, -10.0 + (j as f64 + 0.5) * 0.25, 0.0],
+                position: [
+                    -10.0 + (i as f64 + 0.5) * 0.25,
+                    -10.0 + (j as f64 + 0.5) * 0.25,
+                    0.0,
+                ],
                 class: 2,
             })
             .collect();
 
-        let mesh = build(&Relief::measure(&points, &photo, &[], &area), &photo, &[], &area);
+        let mesh = build(
+            &Relief::measure(&points, &photo, &[], &area),
+            &photo,
+            &[],
+            &area,
+        );
 
         let area_drawn: f32 = mesh
             .ground_triangles
@@ -447,10 +588,24 @@ mod tests {
             .sum();
         assert!(mesh.ground_triangles.len() < 200);
         assert!((area_drawn - 400.0).abs() < 0.1);
-        let below: Vec<_> = mesh.painted_positions.iter().filter(|position| position[2] < -2.9).collect();
-        assert!(below.iter().all(|position| position[0].abs() > 9.0 || position[1].abs() > 9.0));
-        assert!(below.iter().any(|position| position[0] < -9.0) && below.iter().any(|position| position[0] > 9.0));
-        assert!(below.iter().any(|position| position[1] < -9.0) && below.iter().any(|position| position[1] > 9.0));
+        let below: Vec<_> = mesh
+            .painted_positions
+            .iter()
+            .filter(|position| position[2] < -2.9)
+            .collect();
+        assert!(
+            below
+                .iter()
+                .all(|position| position[0].abs() > 9.0 || position[1].abs() > 9.0)
+        );
+        assert!(
+            below.iter().any(|position| position[0] < -9.0)
+                && below.iter().any(|position| position[0] > 9.0)
+        );
+        assert!(
+            below.iter().any(|position| position[1] < -9.0)
+                && below.iter().any(|position| position[1] > 9.0)
+        );
     }
 
     #[test]
@@ -462,18 +617,41 @@ mod tests {
             for j in 0..80 {
                 let x = -10.0 + (i as f64 + 0.5) * 0.25;
                 let y = -10.0 + (j as f64 + 0.5) * 0.25;
-                points.push(LidarPoint { position: [x, y, 0.0], class: 2 });
+                points.push(LidarPoint {
+                    position: [x, y, 0.0],
+                    class: 2,
+                });
                 let distance = x.hypot(y);
                 if distance < 3.0 {
-                    points.push(LidarPoint { position: [x, y, 10.0 - distance], class: 5 });
+                    points.push(LidarPoint {
+                        position: [x, y, 10.0 - distance],
+                        class: 5,
+                    });
                 }
             }
         }
 
-        let mesh = build(&Relief::measure(&points, &photo, &[], &area), &photo, &[], &area);
+        let mesh = build(
+            &Relief::measure(&points, &photo, &[], &area),
+            &photo,
+            &[],
+            &area,
+        );
 
-        assert!(mesh.ground_positions.iter().all(|position| position[2].abs() < 0.01));
-        assert!(mesh.painted_positions.iter().any(|position| position[2] > 9.0));
-        assert!(mesh.painted_colors.iter().any(|color| color[1] > color[0] && color[1] > color[2]));
+        assert!(
+            mesh.ground_positions
+                .iter()
+                .all(|position| position[2].abs() < 0.01)
+        );
+        assert!(
+            mesh.painted_positions
+                .iter()
+                .any(|position| position[2] > 9.0)
+        );
+        assert!(
+            mesh.painted_colors
+                .iter()
+                .any(|color| color[1] > color[0] && color[1] > color[2])
+        );
     }
 }

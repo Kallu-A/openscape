@@ -35,7 +35,8 @@ impl Grid {
     }
 
     pub fn at(&self, x: f64, y: f64) -> f64 {
-        self.index(x, y).map_or(f64::NAN, |index| self.values[index])
+        self.index(x, y)
+            .map_or(f64::NAN, |index| self.values[index])
     }
 
     pub fn set(&mut self, x: f64, y: f64, value: f64) {
@@ -71,8 +72,13 @@ impl Grid {
         })
     }
 
-    pub fn cell_centers_between(&self, low: [f64; 2], high: [f64; 2]) -> impl Iterator<Item = (f64, f64)> + '_ {
-        let first = |value: f64, origin: f64| ((value - origin) / self.cell).floor().max(0.0) as usize;
+    pub fn cell_centers_between(
+        &self,
+        low: [f64; 2],
+        high: [f64; 2],
+    ) -> impl Iterator<Item = (f64, f64)> + '_ {
+        let first =
+            |value: f64, origin: f64| ((value - origin) / self.cell).floor().max(0.0) as usize;
         let after = |value: f64, origin: f64, count: usize| {
             (((value - origin) / self.cell).floor() + 1.0).clamp(0.0, count as f64) as usize
         };
@@ -109,11 +115,15 @@ impl Grid {
         let around = move |index: usize| {
             let (row, column) = (index / columns, index % columns);
             (row.saturating_sub(1)..(row + 2).min(rows)).flat_map(move |neighbor_row| {
-                (column.saturating_sub(1)..(column + 2).min(columns)).map(move |neighbor_column| neighbor_row * columns + neighbor_column)
+                (column.saturating_sub(1)..(column + 2).min(columns))
+                    .map(move |neighbor_column| neighbor_row * columns + neighbor_column)
             })
         };
         let mut edge: Vec<usize> = (0..self.values.len())
-            .filter(|&index| self.values[index].is_nan() && around(index).any(|neighbor| !self.values[neighbor].is_nan()))
+            .filter(|&index| {
+                self.values[index].is_nan()
+                    && around(index).any(|neighbor| !self.values[neighbor].is_nan())
+            })
             .collect();
         while !edge.is_empty() {
             let filled: Vec<f64> = edge
@@ -129,8 +139,11 @@ impl Grid {
             for (&index, value) in edge.iter().zip(filled) {
                 self.values[index] = value;
             }
-            let mut next: Vec<usize> =
-                edge.iter().flat_map(|&index| around(index)).filter(|&neighbor| self.values[neighbor].is_nan()).collect();
+            let mut next: Vec<usize> = edge
+                .iter()
+                .flat_map(|&index| around(index))
+                .filter(|&neighbor| self.values[neighbor].is_nan())
+                .collect();
             next.sort_unstable();
             next.dedup();
             edge = next;

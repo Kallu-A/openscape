@@ -30,8 +30,8 @@ impl RangeReader {
     fn fetch(&mut self, wanted: usize) -> io::Result<()> {
         let end = (self.position + wanted.max(1 << 20) as u64).min(self.length);
         let range = format!("bytes={}-{}", self.position, end - 1);
-        let mut response =
-            call(|| ureq::get(&self.url).header("Range", &range).call()).map_err(io::Error::other)?;
+        let mut response = call(|| ureq::get(&self.url).header("Range", &range).call())
+            .map_err(io::Error::other)?;
         let answered_from = response
             .headers()
             .get("content-range")
@@ -80,7 +80,12 @@ impl Seek for RangeReader {
             SeekFrom::End(delta) => self.length.checked_add_signed(delta),
             SeekFrom::Current(delta) => self.position.checked_add_signed(delta),
         }
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before the start of the file"))?;
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "seek before the start of the file",
+            )
+        })?;
         Ok(self.position)
     }
 }

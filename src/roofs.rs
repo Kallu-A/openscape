@@ -5,7 +5,17 @@ use std::collections::{HashMap, VecDeque};
 type Plane = [f64; 3];
 
 const SIDES: [(i64, i64); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
-const AROUND: [(i64, i64); 9] = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 0), (0, 1), (1, -1), (1, 0), (1, 1)];
+const AROUND: [(i64, i64); 9] = [
+    (-1, -1),
+    (-1, 0),
+    (-1, 1),
+    (0, -1),
+    (0, 0),
+    (0, 1),
+    (1, -1),
+    (1, 0),
+    (1, 1),
+];
 const REFITS: usize = 4;
 const SETTLING_ROUNDS: usize = 3;
 
@@ -41,11 +51,19 @@ fn flattened(cells: &[[f64; 3]], step: f64) -> (Vec<[f64; 3]>, Vec<Chimney>) {
     let Some(&[origin_x, origin_y, _]) = cells.first() else {
         return (Vec::new(), Vec::new());
     };
-    let local: Vec<[f64; 3]> = cells.iter().map(|&[x, y, z]| [x - origin_x, y - origin_y, z]).collect();
+    let local: Vec<[f64; 3]> = cells
+        .iter()
+        .map(|&[x, y, z]| [x - origin_x, y - origin_y, z])
+        .collect();
     let places: HashMap<(i64, i64), usize> = local
         .iter()
         .enumerate()
-        .map(|(index, &[x, y, _])| (((x / step).round() as i64, (y / step).round() as i64), index))
+        .map(|(index, &[x, y, _])| {
+            (
+                ((x / step).round() as i64, (y / step).round() as i64),
+                index,
+            )
+        })
         .collect();
     let place_of = |[x, y, _]: [f64; 3]| ((x / step).round() as i64, (y / step).round() as i64);
     let neighbor = |index: usize, (dx, dy): (i64, i64)| {
@@ -149,14 +167,18 @@ fn find_regions(
     let mut planes = Vec::new();
     let mut seed = 0x9E37_79B9_7F4A_7C15_u64 ^ cells.len() as u64;
     let mut random = |bound: usize| {
-        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
         (seed >> 33) as usize % bound
     };
     let fits = |plane: Plane, cell: [f64; 3]| (height(plane, cell) - cell[2]).abs() < 0.25;
     let mut misses = 0;
 
     while planes.len() < 12 && misses < 3 {
-        let free: Vec<usize> = (0..cells.len()).filter(|&index| labels[index].is_none()).collect();
+        let free: Vec<usize> = (0..cells.len())
+            .filter(|&index| labels[index].is_none())
+            .collect();
         if free.len() < minimum {
             break;
         }
@@ -166,7 +188,10 @@ fn find_regions(
             let Some(plane) = plane_through(picked).filter(|plane| gentle(*plane)) else {
                 continue;
             };
-            let support = free.iter().filter(|&&index| fits(plane, cells[index])).count();
+            let support = free
+                .iter()
+                .filter(|&&index| fits(plane, cells[index]))
+                .count();
             if best.is_none_or(|(_, most)| support > most) {
                 best = Some((plane, support));
             }
@@ -184,7 +209,9 @@ fn find_regions(
             if seen[start] || !free_and_fitting(start, rough, &labels) {
                 continue;
             }
-            let region = grow(start, &mut seen, neighbor, |index| free_and_fitting(index, rough, &labels));
+            let region = grow(start, &mut seen, neighbor, |index| {
+                free_and_fitting(index, rough, &labels)
+            });
             if region.len() > largest.len() {
                 largest = region;
             }
@@ -196,7 +223,9 @@ fn find_regions(
 
         let fit = |region: &[usize], fallback: Plane| {
             let members: Vec<[f64; 3]> = region.iter().map(|&index| cells[index]).collect();
-            least_squares(&members).filter(|plane| gentle(*plane)).unwrap_or(fallback)
+            least_squares(&members)
+                .filter(|plane| gentle(*plane))
+                .unwrap_or(fallback)
         };
         let mut plane = fit(&largest, rough);
         let mut in_region = vec![false; cells.len()];
@@ -244,13 +273,17 @@ fn settle(
             let closest = AROUND
                 .iter()
                 .filter_map(|&side| neighbor(index, side).and_then(|other| labels[other]))
-                .min_by(|&a, &b| residual(planes[a], cells[index]).total_cmp(&residual(planes[b], cells[index])))
+                .min_by(|&a, &b| {
+                    residual(planes[a], cells[index]).total_cmp(&residual(planes[b], cells[index]))
+                })
                 .unwrap_or(own);
             labels[index] = Some(closest);
         }
         for (label, plane) in planes.iter_mut().enumerate() {
-            let members: Vec<[f64; 3]> =
-                (0..cells.len()).filter(|&index| labels[index] == Some(label)).map(|index| cells[index]).collect();
+            let members: Vec<[f64; 3]> = (0..cells.len())
+                .filter(|&index| labels[index] == Some(label))
+                .map(|index| cells[index])
+                .collect();
             if let Some(refit) = least_squares(&members).filter(|refit| gentle(*refit)) {
                 *plane = refit;
             }
@@ -293,7 +326,11 @@ fn gentle([a, b, _]: Plane) -> bool {
 fn plane_through([p, q, r]: [[f64; 3]; 3]) -> Option<Plane> {
     let u = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
     let v = [r[0] - p[0], r[1] - p[1], r[2] - p[2]];
-    let normal = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    let normal = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
     if normal[2].abs() < 1e-6 {
         return None;
     }
@@ -317,7 +354,8 @@ fn least_squares(cells: &[[f64; 3]]) -> Option<Plane> {
     }
     let [xx, xy, x, yy, y, n, xz, yz, z] = sums;
     let determinant = |m: [[f64; 3]; 3]| {
-        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
             + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
     };
     let system = [[xx, xy, x], [xy, yy, y], [x, y, n]];
@@ -365,10 +403,19 @@ mod tests {
         });
 
         let [near, middle, far] = [1.25, 2.25, 3.25].map(|x| surface.at(x, 1.25));
-        assert!((near + far - 2.0 * middle).abs() < 0.01, "slope not flat: {near} {middle} {far}");
-        assert!((near - far - 1.0).abs() < 0.05, "slope not 0.5: {near} {far}");
+        assert!(
+            (near + far - 2.0 * middle).abs() < 0.01,
+            "slope not flat: {near} {middle} {far}"
+        );
+        assert!(
+            (near - far - 1.0).abs() < 0.05,
+            "slope not 0.5: {near} {far}"
+        );
         let [left, right] = [-2.25, 2.25].map(|x| surface.at(x, -3.75));
-        assert!((left - right).abs() < 0.05, "the two slopes differ: left {left}, right {right}");
+        assert!(
+            (left - right).abs() < 0.05,
+            "the two slopes differ: left {left}, right {right}"
+        );
         assert!(chimneys.is_empty());
     }
 
@@ -389,6 +436,8 @@ mod tests {
         assert!((surface.at(2.25, 2.25) - 8.0).abs() < 0.01);
         assert_eq!(chimneys.len(), 1);
         assert!((chimneys[0].top - 10.0).abs() < 0.01 && (chimneys[0].base - 8.0).abs() < 0.01);
-        assert!((chimneys[0].low[0] - 2.0).abs() < 0.01 && (chimneys[0].high[1] - 2.5).abs() < 0.01);
+        assert!(
+            (chimneys[0].low[0] - 2.0).abs() < 0.01 && (chimneys[0].high[1] - 2.5).abs() < 0.01
+        );
     }
 }

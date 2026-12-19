@@ -37,7 +37,13 @@ pub struct Look {
 
 impl Look {
     pub fn plain(openings: Openings, material: Material) -> Self {
-        Look { openings, material, window: 0, shutters: 0, railings: false }
+        Look {
+            openings,
+            material,
+            window: 0,
+            shutters: 0,
+            railings: false,
+        }
     }
 
     pub fn with_openings(self, openings: Openings) -> Self {
@@ -70,7 +76,10 @@ impl Style {
             Kind::Worship => Openings::Lancets,
             Kind::Monument | Kind::Shed => Openings::Blind,
             Kind::Works => Openings::HighBand,
-            Kind::Home | Kind::Shop if building.floors.is_some() || building.height.is_none_or(|height| height > 6.0) => {
+            Kind::Home | Kind::Shop
+                if building.floors.is_some()
+                    || building.height.is_none_or(|height| height > 6.0) =>
+            {
                 Openings::Windows
             }
             Kind::Home | Kind::Shop => Openings::Blind,
@@ -82,11 +91,16 @@ impl Style {
             _ => 3.0,
         };
         let stone_built = matches!(building.kind, Kind::Worship | Kind::Monument);
-        let material = building.material.unwrap_or(if stone_built { Material::Stone } else { Material::Render });
-        let shops =
-            openings == Openings::Windows && (building.kind == Kind::Shop || building.floors.unwrap_or(0.0) >= 4.0);
-        let mansard =
-            openings == Openings::Windows && building.floors.unwrap_or(0.0) >= 4.0 && material != Material::Concrete;
+        let material = building.material.unwrap_or(if stone_built {
+            Material::Stone
+        } else {
+            Material::Render
+        });
+        let shops = openings == Openings::Windows
+            && (building.kind == Kind::Shop || building.floors.unwrap_or(0.0) >= 4.0);
+        let mansard = openings == Openings::Windows
+            && building.floors.unwrap_or(0.0) >= 4.0
+            && material != Material::Concrete;
 
         let mut hasher = DefaultHasher::new();
         if let Some([x, y]) = building.rings.first().and_then(|ring| ring.first()) {
@@ -133,7 +147,11 @@ pub fn texture(look: Look, night: bool) -> RgbImage {
     RgbImage::from_fn(64 * bays, 64 * floors, |x, y| {
         let (column, row, bay, floor) = (x % 64, y % 64, x / 64, y / 64);
         let (color, glass) = opening_color(look, column, row, bay);
-        let material = if glass { 1.0 } else { material_shade(look.material, column, row) };
+        let material = if glass {
+            1.0
+        } else {
+            material_shade(look.material, column, row)
+        };
         let color = match (night, glass) {
             (false, _) => color,
             (true, true) if lit(look.openings, bay, floor) => match look.openings {
@@ -198,7 +216,10 @@ fn window(look: Look, column: u32, row: u32) -> Option<([f64; 3], bool)> {
         Some((gray(1.0), false))
     } else if shutter {
         let slat = if row % 3 == 0 { 0.85 } else { 1.0 };
-        Some((SHUTTER_COLORS[look.shutters as usize - 1].map(|channel| channel * slat), false))
+        Some((
+            SHUTTER_COLORS[look.shutters as usize - 1].map(|channel| channel * slat),
+            false,
+        ))
     } else {
         None
     }
@@ -225,7 +246,15 @@ fn opening_color(look: Look, column: u32, row: u32, bay: u32) -> ([f64; 3], bool
     match look.openings {
         Openings::Windows => window(look, column, row).unwrap_or(wall),
         Openings::Entrance if bay == 1 => door(column, row).unwrap_or(wall),
-        Openings::Entrance => window(Look { railings: false, ..look }, column, row).unwrap_or(wall),
+        Openings::Entrance => window(
+            Look {
+                railings: false,
+                ..look
+            },
+            column,
+            row,
+        )
+        .unwrap_or(wall),
         Openings::Shopfront => {
             let glass = (4..60).contains(&column) && (12..60).contains(&row);
             if row < 8 {
@@ -296,30 +325,59 @@ mod tests {
             material: Some(Material::Brick),
             ..Building::default()
         };
-        let church = Building { kind: Kind::Worship, height: Some(30.0), ..Building::default() };
-        let shed = Building { kind: Kind::Shed, height: Some(3.0), ..Building::default() };
+        let church = Building {
+            kind: Kind::Worship,
+            height: Some(30.0),
+            ..Building::default()
+        };
+        let shed = Building {
+            kind: Kind::Shed,
+            height: Some(3.0),
+            ..Building::default()
+        };
 
         let flats = Style::of(Some(&flats));
         let church = Style::of(Some(&church));
 
-        assert_eq!((flats.look.openings, flats.look.material), (Openings::Windows, Material::Brick));
+        assert_eq!(
+            (flats.look.openings, flats.look.material),
+            (Openings::Windows, Material::Brick)
+        );
         assert_eq!(flats.floor_height, 3.2);
-        assert_eq!((church.look.openings, church.look.material), (Openings::Lancets, Material::Stone));
+        assert_eq!(
+            (church.look.openings, church.look.material),
+            (Openings::Lancets, Material::Stone)
+        );
         assert!(church.floor_height > 10.0);
         assert_eq!(Style::of(Some(&shed)).look.openings, Openings::Blind);
     }
 
     #[test]
     fn a_building_bd_topo_says_nothing_about_gets_windows_rather_than_a_blind_wall() {
-        assert_eq!(Style::of(Some(&Building::default())).look.openings, Openings::Windows);
+        assert_eq!(
+            Style::of(Some(&Building::default())).look.openings,
+            Openings::Windows
+        );
         assert_eq!(Style::of(None).look.openings, Openings::Windows);
     }
 
     #[test]
     fn a_city_block_or_a_shop_gets_shopfronts_on_its_ground_floor_but_a_house_does_not() {
-        let block = Building { kind: Kind::Home, floors: Some(5.0), ..Building::default() };
-        let shop = Building { kind: Kind::Shop, floors: Some(2.0), ..Building::default() };
-        let house = Building { kind: Kind::Home, floors: Some(2.0), ..Building::default() };
+        let block = Building {
+            kind: Kind::Home,
+            floors: Some(5.0),
+            ..Building::default()
+        };
+        let shop = Building {
+            kind: Kind::Shop,
+            floors: Some(2.0),
+            ..Building::default()
+        };
+        let house = Building {
+            kind: Kind::Home,
+            floors: Some(2.0),
+            ..Building::default()
+        };
 
         assert!(Style::of(Some(&block)).shops);
         assert!(Style::of(Some(&shop)).shops);
@@ -334,7 +392,10 @@ mod tests {
         let night = texture(look, true);
 
         let glass = day.pixels().filter(|pixel| pixel.0[0] < 60).count();
-        let glowing = night.pixels().filter(|pixel| pixel.0[0] > 200 && pixel.0[2] < 150).count();
+        let glowing = night
+            .pixels()
+            .filter(|pixel| pixel.0[0] > 200 && pixel.0[2] < 150)
+            .count();
         assert!(glowing > 0 && glowing < glass);
         assert!(night.get_pixel(2, 2).0[0] < day.get_pixel(2, 2).0[0] / 2);
     }
@@ -344,14 +405,26 @@ mod tests {
         let looks: Vec<(Look, u64, u64)> = (0..12)
             .map(|index| {
                 let corner = [index as f64 * 15.0, 0.0];
-                let block = Building { rings: vec![vec![corner]], floors: Some(5.0), ..Building::default() };
+                let block = Building {
+                    rings: vec![vec![corner]],
+                    floors: Some(5.0),
+                    ..Building::default()
+                };
                 let style = Style::of(Some(&block));
-                (style.look, (style.bay_width * 10.0) as u64, (style.tint * 100.0) as u64)
+                (
+                    style.look,
+                    (style.bay_width * 10.0) as u64,
+                    (style.tint * 100.0) as u64,
+                )
             })
             .collect();
 
         let first = looks[0];
         assert!(looks.iter().any(|&look| look != first));
-        assert!(looks.iter().all(|(look, _, _)| look.openings == Openings::Windows));
+        assert!(
+            looks
+                .iter()
+                .all(|(look, _, _)| look.openings == Openings::Windows)
+        );
     }
 }

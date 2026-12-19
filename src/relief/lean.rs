@@ -19,7 +19,10 @@ pub(super) fn estimate_lean(top: &Grid, ground: &Grid, photo: &RgbImage, area: &
     if roof_edges.is_empty() {
         return [0.0, 0.0];
     }
-    let samples: Vec<_> = roof_edges.iter().step_by(roof_edges.len() / 20_000 + 1).collect();
+    let samples: Vec<_> = roof_edges
+        .iter()
+        .step_by(roof_edges.len() / 20_000 + 1)
+        .collect();
 
     let edges = edge_strength(photo);
     let (width, height) = (photo.width() as usize, photo.height() as usize);
@@ -82,7 +85,11 @@ mod tests {
             for j in 0..160 {
                 let x = -20.0 + (i as f64 + 0.5) * 0.25;
                 let y = -20.0 + (j as f64 + 0.5) * 0.25;
-                let z = if x.abs() < 5.0 && y.abs() < 5.0 { 10.0 } else { 0.0 };
+                let z = if x.abs() < 5.0 && y.abs() < 5.0 {
+                    10.0
+                } else {
+                    0.0
+                };
                 top.raise(x, y, z);
             }
         }
@@ -91,7 +98,11 @@ mod tests {
         let photo = RgbImage::from_fn(200, 200, |column, row| {
             let x = -20.0 + (column as f64 + 0.5) * 0.2;
             let y = 20.0 - (row as f64 + 0.5) * 0.2;
-            if (x - 2.0).abs() < 5.0 && y.abs() < 5.0 { Rgb([255, 255, 255]) } else { Rgb([0, 0, 0]) }
+            if (x - 2.0).abs() < 5.0 && y.abs() < 5.0 {
+                Rgb([255, 255, 255])
+            } else {
+                Rgb([0, 0, 0])
+            }
         });
 
         let lean = estimate_lean(&top, &ground, &photo, &area);

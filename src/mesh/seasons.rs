@@ -6,13 +6,19 @@ impl Mesh {
         self.night = true;
         let mut nearby: HashMap<(i32, i32), Vec<[f32; 3]>> = HashMap::new();
         for &lamp in &self.lamps {
-            let bucket = ((lamp[0] / LAMP_REACH).floor() as i32, (lamp[1] / LAMP_REACH).floor() as i32);
+            let bucket = (
+                (lamp[0] / LAMP_REACH).floor() as i32,
+                (lamp[1] / LAMP_REACH).floor() as i32,
+            );
             nearby.entry(bucket).or_default().push(lamp);
         }
         for (color, position) in self.ground_colors.iter_mut().zip(&self.ground_positions) {
             let [red, green, blue] = *color;
             let dusk = [red * 0.62, green * 0.64, blue * 0.74];
-            let (column, row) = ((position[0] / LAMP_REACH).floor() as i32, (position[1] / LAMP_REACH).floor() as i32);
+            let (column, row) = (
+                (position[0] / LAMP_REACH).floor() as i32,
+                (position[1] / LAMP_REACH).floor() as i32,
+            );
             let glow = (-1..=1)
                 .flat_map(|i| (-1..=1).map(move |j| (column + i, row + j)))
                 .filter_map(|bucket| nearby.get(&bucket))
@@ -29,7 +35,9 @@ impl Mesh {
             *color = color.map(|channel| channel * 0.55);
         }
         for &first in &self.lamp_heads {
-            for color in &mut self.painted_colors[first as usize..(first + LAMP_HEAD_VERTICES) as usize] {
+            for color in
+                &mut self.painted_colors[first as usize..(first + LAMP_HEAD_VERTICES) as usize]
+            {
                 *color = [1.0, 0.88, 0.62];
             }
         }
@@ -45,7 +53,9 @@ impl Mesh {
         let snow = [0.93, 0.95, 0.98];
         for crown in &self.crowns {
             let range = crown.first as usize..crown.end as usize;
-            let heights = self.painted_positions[range.clone()].iter().map(|position| position[2]);
+            let heights = self.painted_positions[range.clone()]
+                .iter()
+                .map(|position| position[2]);
             let low = heights.clone().fold(f32::INFINITY, f32::min);
             let high = heights.fold(f32::NEG_INFINITY, f32::max);
             for index in range {
@@ -55,8 +65,10 @@ impl Mesh {
                 } else {
                     [0.42, 0.38, 0.35].map(|channel| channel * (0.6 + 0.4 * share))
                 };
-                let snowed = ((share - 0.5) / 0.5).clamp(0.0, 1.0) * if crown.conifer { 0.7 } else { 0.85 };
-                self.painted_colors[index] = [0, 1, 2].map(|k| bare[k] + snowed * (snow[k] - bare[k]));
+                let snowed =
+                    ((share - 0.5) / 0.5).clamp(0.0, 1.0) * if crown.conifer { 0.7 } else { 0.85 };
+                self.painted_colors[index] =
+                    [0, 1, 2].map(|k| bare[k] + snowed * (snow[k] - bare[k]));
             }
         }
     }
@@ -87,7 +99,11 @@ mod tests {
         let mut mesh = Mesh {
             painted_positions: vec![[0.0, 0.0, 4.0], [0.0, 0.0, 8.0], [0.0, 0.0, 12.0]],
             painted_colors: vec![[0.3, 0.5, 0.25]; 3],
-            crowns: vec![Crown { first: 0, end: 3, conifer: false }],
+            crowns: vec![Crown {
+                first: 0,
+                end: 3,
+                conifer: false,
+            }],
             ..Mesh::default()
         };
 

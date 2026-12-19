@@ -45,7 +45,9 @@ impl Outlines {
     }
 
     pub fn distance(&self, point: [f64; 2]) -> Option<f64> {
-        self.nearby(point).map(|edge| distance(project(edge, point), point)).min_by(f64::total_cmp)
+        self.nearby(point)
+            .map(|edge| distance(project(edge, point), point))
+            .min_by(f64::total_cmp)
     }
 
     fn nearby(&self, point: [f64; 2]) -> impl Iterator<Item = [[f64; 2]; 2]> + '_ {
@@ -63,7 +65,8 @@ fn project([a, b]: [[f64; 2]; 2], point: [f64; 2]) -> [f64; 2] {
     if length == 0.0 {
         return a;
     }
-    let t = (((point[0] - a[0]) * along[0] + (point[1] - a[1]) * along[1]) / length).clamp(0.0, 1.0);
+    let t =
+        (((point[0] - a[0]) * along[0] + (point[1] - a[1]) * along[1]) / length).clamp(0.0, 1.0);
     [a[0] + t * along[0], a[1] + t * along[1]]
 }
 
@@ -82,7 +85,13 @@ mod tests {
     #[test]
     fn a_point_near_a_wall_lands_on_it_and_one_near_a_corner_lands_on_the_corner() {
         let square = Building {
-            rings: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]]],
+            rings: vec![vec![
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 10.0],
+                [0.0, 10.0],
+                [0.0, 0.0],
+            ]],
             ..Building::default()
         };
         let outlines = Outlines::new(&[square]);

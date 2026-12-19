@@ -5,7 +5,9 @@ use ureq::http::Response;
 
 const ATTEMPTS: u64 = 5;
 
-pub fn call(request: impl Fn() -> Result<Response<Body>, ureq::Error>) -> Result<Response<Body>, ureq::Error> {
+pub fn call(
+    request: impl Fn() -> Result<Response<Body>, ureq::Error>,
+) -> Result<Response<Body>, ureq::Error> {
     let mut attempt = 1;
     loop {
         match request() {

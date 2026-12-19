@@ -4,7 +4,10 @@ pub fn bounds(rings: &[Ring]) -> ([f64; 2], [f64; 2]) {
     rings.iter().flatten().fold(
         ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
         |(low, high), point| {
-            ([low[0].min(point[0]), low[1].min(point[1])], [high[0].max(point[0]), high[1].max(point[1])])
+            (
+                [low[0].min(point[0]), low[1].min(point[1])],
+                [high[0].max(point[0]), high[1].max(point[1])],
+            )
         },
     )
 }
@@ -22,7 +25,9 @@ pub fn encloses(rings: &[Ring], x: f64, y: f64) -> bool {
 }
 
 pub fn noise(x: f64, y: f64, salt: f64) -> f64 {
-    ((x * 12.9898 + y * 78.233 + salt).sin() * 43_758.5453).fract().abs()
+    ((x * 12.9898 + y * 78.233 + salt).sin() * 43_758.5453)
+        .fract()
+        .abs()
 }
 
 #[cfg(test)]
@@ -31,7 +36,13 @@ mod tests {
 
     #[test]
     fn a_point_in_a_courtyard_is_outside_the_building_around_it() {
-        let outer = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]];
+        let outer = vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [0.0, 10.0],
+            [0.0, 0.0],
+        ];
         let courtyard = vec![[4.0, 4.0], [6.0, 4.0], [6.0, 6.0], [4.0, 6.0], [4.0, 4.0]];
         let building = [outer, courtyard];
 

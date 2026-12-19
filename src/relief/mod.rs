@@ -43,7 +43,10 @@ impl Relief {
         buildings: &[Building],
         area: &Area,
     ) -> Self {
-        let lowest = points.iter().map(|point| point.position[2]).fold(f64::INFINITY, f64::min);
+        let lowest = points
+            .iter()
+            .map(|point| point.position[2])
+            .fold(f64::INFINITY, f64::min);
         let mut ground = Grid::new(area, 10.0);
         let mut top = Grid::new(area, FINE_CELL);
         let mut surface = Grid::new(area, FINE_CELL);
@@ -98,12 +101,17 @@ impl Relief {
             .par_iter()
             .filter(|point| {
                 let [x, y, z] = point.position;
-                point.class == 6 && z < relief.top.at(x, y) - 1.5 && relief.seen_on_photo(point.position, 0.5)
+                point.class == 6
+                    && z < relief.top.at(x, y) - 1.5
+                    && relief.seen_on_photo(point.position, 0.5)
             })
             .map(|point| {
                 let [x, y, _] = point.position;
                 let [photo_x, photo_y] = relief.on_photo(point.position);
-                (relief.building_at(x, y), photo_color(photo, area, photo_x, photo_y))
+                (
+                    relief.building_at(x, y),
+                    photo_color(photo, area, photo_x, photo_y),
+                )
             })
             .collect();
         let colors: Vec<[u8; 3]> = facade_samples.iter().map(|&(_, color)| color).collect();
@@ -118,7 +126,9 @@ impl Relief {
         }
         let canopy: Vec<[u8; 3]> = points
             .par_iter()
-            .filter(|point| matches!(point.class, 3..=5) && relief.seen_on_photo(point.position, 0.5))
+            .filter(|point| {
+                matches!(point.class, 3..=5) && relief.seen_on_photo(point.position, 0.5)
+            })
             .map(|point| {
                 let [photo_x, photo_y] = relief.on_photo(point.position);
                 photo_color(photo, area, photo_x, photo_y)
@@ -175,11 +185,17 @@ impl Relief {
 
     pub fn building_at(&self, x: f64, y: f64) -> Option<usize> {
         let step = self.buildings.cell_size();
-        [(0.0, 0.0), (step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step)]
-            .iter()
-            .map(|(dx, dy)| self.buildings.at(x + dx, y + dy))
-            .find(|building| !building.is_nan())
-            .map(|building| building as usize)
+        [
+            (0.0, 0.0),
+            (step, 0.0),
+            (-step, 0.0),
+            (0.0, step),
+            (0.0, -step),
+        ]
+        .iter()
+        .map(|(dx, dy)| self.buildings.at(x + dx, y + dy))
+        .find(|building| !building.is_nan())
+        .map(|building| building as usize)
     }
 
     pub fn facade_at(&self, x: f64, y: f64) -> [f64; 3] {
@@ -229,16 +245,33 @@ mod tests {
     #[test]
     fn the_cells_of_a_building_belong_to_it_but_not_its_courtyard() {
         let area = Area::around(0.0, 0.0, 20.0);
-        let outer = vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0], [-10.0, -10.0]];
-        let courtyard = vec![[-3.0, -3.0], [3.0, -3.0], [3.0, 3.0], [-3.0, 3.0], [-3.0, -3.0]];
+        let outer = vec![
+            [-10.0, -10.0],
+            [10.0, -10.0],
+            [10.0, 10.0],
+            [-10.0, 10.0],
+            [-10.0, -10.0],
+        ];
+        let courtyard = vec![
+            [-3.0, -3.0],
+            [3.0, -3.0],
+            [3.0, 3.0],
+            [-3.0, 3.0],
+            [-3.0, -3.0],
+        ];
 
-        let grid = building_grid(&[Building { rings: vec![outer, courtyard], ..Building::default() }], &area);
+        let grid = building_grid(
+            &[Building {
+                rings: vec![outer, courtyard],
+                ..Building::default()
+            }],
+            &area,
+        );
 
         assert_eq!(grid.at(7.0, 7.0), 0.0);
         assert!(grid.at(0.0, 0.0).is_nan());
         assert!(grid.at(15.0, 0.0).is_nan());
     }
-
 
     #[test]
     fn a_river_lies_flat_at_its_level_but_the_bridge_over_it_stays() {
@@ -251,16 +284,31 @@ mod tests {
                 let y = -10.0 + (j as f64 + 0.5) * 0.25;
                 let ripple = 0.2 * (x * 3.1 + y * 1.7).sin();
                 if x.abs() < 5.0 {
-                    points.push(LidarPoint { position: [x, y, 0.3 + ripple], class: 9 });
+                    points.push(LidarPoint {
+                        position: [x, y, 0.3 + ripple],
+                        class: 9,
+                    });
                 } else {
-                    points.push(LidarPoint { position: [x, y, 5.0], class: 2 });
+                    points.push(LidarPoint {
+                        position: [x, y, 5.0],
+                        class: 2,
+                    });
                 }
                 if x.abs() < 6.0 && y.abs() < 1.0 {
-                    points.push(LidarPoint { position: [x, y, 6.0], class: 17 });
+                    points.push(LidarPoint {
+                        position: [x, y, 6.0],
+                        class: 17,
+                    });
                 }
             }
         }
-        let river = vec![vec![vec![[-5.0, -10.0], [5.0, -10.0], [5.0, 10.0], [-5.0, 10.0], [-5.0, -10.0]]]];
+        let river = vec![vec![vec![
+            [-5.0, -10.0],
+            [5.0, -10.0],
+            [5.0, 10.0],
+            [-5.0, 10.0],
+            [-5.0, -10.0],
+        ]]];
 
         let mut relief = Relief::measure(&points, &photo, &[], &area);
         relief.lay_water(&river);
@@ -271,5 +319,4 @@ mod tests {
         assert_eq!(relief.water.at(-2.75, -6.25), level);
         assert!((relief.surface.at(0.25, 0.25) - 6.0).abs() < 0.01);
     }
-
 }

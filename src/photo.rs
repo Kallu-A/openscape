@@ -4,8 +4,10 @@ use image::RgbImage;
 pub fn photo_color(photo: &RgbImage, area: &Area, x: f64, y: f64) -> [u8; 3] {
     let last_column = (photo.width() - 1) as f64;
     let last_row = (photo.height() - 1) as f64;
-    let column = ((x - area.min_x) / (area.max_x - area.min_x) * photo.width() as f64).clamp(0.0, last_column);
-    let row = ((area.max_y - y) / (area.max_y - area.min_y) * photo.height() as f64).clamp(0.0, last_row);
+    let column = ((x - area.min_x) / (area.max_x - area.min_x) * photo.width() as f64)
+        .clamp(0.0, last_column);
+    let row =
+        ((area.max_y - y) / (area.max_y - area.min_y) * photo.height() as f64).clamp(0.0, last_row);
     photo.get_pixel(column as u32, row as u32).0
 }
 
@@ -33,7 +35,9 @@ pub fn lift_shadows(photo: &RgbImage) -> RgbImage {
 }
 
 pub fn sunlight(facing: Option<[f64; 2]>) -> f64 {
-    facing.map_or(0.9, |[east, north]| 0.8 + 0.4 * (-(east + north) * 0.71).max(0.0))
+    facing.map_or(0.9, |[east, north]| {
+        0.8 + 0.4 * (-(east + north) * 0.71).max(0.0)
+    })
 }
 
 #[cfg(test)]
@@ -65,6 +69,10 @@ mod tests {
         let shadow = lifted.get_pixel(0, 0).0;
         assert!(shadow[0] > 50 && shadow[2] > shadow[0] && shadow[2] - shadow[0] <= 10);
         let roof = lifted.get_pixel(1, 0).0;
-        assert!(roof.iter().zip([200, 120, 90]).all(|(&lifted, original)| lifted.abs_diff(original) <= 5));
+        assert!(
+            roof.iter()
+                .zip([200, 120, 90])
+                .all(|(&lifted, original)| lifted.abs_diff(original) <= 5)
+        );
     }
 }

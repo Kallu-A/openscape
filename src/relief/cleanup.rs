@@ -5,7 +5,16 @@ use rayon::prelude::*;
 
 pub(super) fn clear_poles(surface: &mut Grid, buildings: &Grid, area: &Area) -> Vec<Lamp> {
     let step = surface.cell_size();
-    let lines = [(1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, -1.0), (2.0, 1.0), (1.0, 2.0), (2.0, -1.0), (1.0, -2.0)];
+    let lines = [
+        (1.0, 0.0),
+        (0.0, 1.0),
+        (1.0, 1.0),
+        (1.0, -1.0),
+        (2.0, 1.0),
+        (1.0, 2.0),
+        (2.0, -1.0),
+        (1.0, -2.0),
+    ];
     let along = |grid: &Grid, x: f64, y: f64, (dx, dy): (f64, f64), pick: fn(f64, f64) -> f64| {
         [-1.0, 0.0, 1.0]
             .iter()
@@ -15,12 +24,18 @@ pub(super) fn clear_poles(surface: &mut Grid, buildings: &Grid, area: &Area) -> 
     let cells: Vec<(f64, f64)> = surface.cell_centers().collect();
     let mut kept = vec![f64::NEG_INFINITY; cells.len()];
     for line in lines {
-        let lows: Vec<f64> = cells.par_iter().map(|&(x, y)| along(surface, x, y, line, f64::min)).collect();
+        let lows: Vec<f64> = cells
+            .par_iter()
+            .map(|&(x, y)| along(surface, x, y, line, f64::min))
+            .collect();
         let mut eroded = Grid::new(area, step);
         for (&(x, y), low) in cells.iter().zip(lows) {
             eroded.set(x, y, low);
         }
-        let opened: Vec<f64> = cells.par_iter().map(|&(x, y)| along(&eroded, x, y, line, f64::max)).collect();
+        let opened: Vec<f64> = cells
+            .par_iter()
+            .map(|&(x, y)| along(&eroded, x, y, line, f64::max))
+            .collect();
         for (best, value) in kept.iter_mut().zip(opened) {
             *best = best.max(value);
         }
@@ -31,14 +46,22 @@ pub(super) fn clear_poles(surface: &mut Grid, buildings: &Grid, area: &Area) -> 
         if buildings.at(x, y).is_nan() && opened < z {
             surface.set(x, y, opened);
             if (3.0..14.0).contains(&(z - opened)) {
-                poles.push(Lamp { x, y, ground: opened, top: z });
+                poles.push(Lamp {
+                    x,
+                    y,
+                    ground: opened,
+                    top: z,
+                });
             }
         }
     }
     poles.sort_by(|a, b| (b.top - b.ground).total_cmp(&(a.top - a.ground)));
     let mut lamps: Vec<Lamp> = Vec::new();
     for pole in poles {
-        if lamps.iter().all(|lamp| (lamp.x - pole.x).hypot(lamp.y - pole.y) > 3.0) {
+        if lamps
+            .iter()
+            .all(|lamp| (lamp.x - pole.x).hypot(lamp.y - pole.y) > 3.0)
+        {
             lamps.push(pole);
         }
     }
@@ -48,7 +71,9 @@ pub(super) fn clear_poles(surface: &mut Grid, buildings: &Grid, area: &Area) -> 
 pub(super) fn cut_to_outlines(surface: &mut Grid, buildings: &Grid) {
     let step = surface.cell_size();
     let around = |x: f64, y: f64, reach: i32| {
-        (-reach..=reach).flat_map(move |i| (-reach..=reach).map(move |j| (x + i as f64 * step, y + j as f64 * step)))
+        (-reach..=reach).flat_map(move |i| {
+            (-reach..=reach).map(move |j| (x + i as f64 * step, y + j as f64 * step))
+        })
     };
     let cells: Vec<(f64, f64)> = surface.cell_centers().collect();
     let changes: Vec<(f64, f64, f64)> = cells
@@ -99,18 +124,29 @@ mod tests {
                 let y = -20.0 + (j as f64 + 0.5) * 0.25;
                 let roof = x > -4.0 && x < 6.0 && y.abs() < 5.0;
                 let (z, class) = if roof { (10.0, 6) } else { (0.0, 2) };
-                points.push(LidarPoint { position: [x, y, z], class });
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
             }
         }
-        let outline = vec![vec![[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0], [-5.0, -5.0]]];
-        let buildings = [Building { rings: outline, ..Building::default() }];
+        let outline = vec![vec![
+            [-5.0, -5.0],
+            [5.0, -5.0],
+            [5.0, 5.0],
+            [-5.0, 5.0],
+            [-5.0, -5.0],
+        ]];
+        let buildings = [Building {
+            rings: outline,
+            ..Building::default()
+        }];
 
         let relief = Relief::measure(&points, &photo, &buildings, &area);
 
         assert!(relief.surface.at(5.75, 0.25) < 0.1);
         assert!((relief.surface.at(-4.75, 0.25) - 10.0).abs() < 0.01);
     }
-
 
     #[test]
     fn a_lamp_post_vanishes_from_the_surface_while_a_kiosk_and_a_thin_garden_wall_stay() {
@@ -130,10 +166,16 @@ mod tests {
                 } else {
                     (0.0, 2)
                 };
-                points.push(LidarPoint { position: [x, y, z], class });
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
             }
         }
-        points.push(LidarPoint { position: [-4.1, -4.1, 8.0], class: 1 });
+        points.push(LidarPoint {
+            position: [-4.1, -4.1, 8.0],
+            class: 1,
+        });
 
         let relief = Relief::measure(&points, &photo, &[], &area);
 
@@ -143,5 +185,4 @@ mod tests {
         assert_eq!(relief.lamps.len(), 1);
         assert!((relief.lamps[0].top - 8.0).abs() < 0.01 && relief.lamps[0].x < -3.5);
     }
-
 }

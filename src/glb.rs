@@ -39,16 +39,31 @@ struct GroundPart {
 fn ground_parts(mesh: &Mesh, photo: &RgbImage) -> Vec<GroundPart> {
     let (width, height) = photo.dimensions();
     let inner = MAX_TEXTURE - 2 * TEXTURE_MARGIN;
-    let count = |side: u32| if side <= MAX_TEXTURE { 1 } else { side.div_ceil(inner) };
+    let count = |side: u32| {
+        if side <= MAX_TEXTURE {
+            1
+        } else {
+            side.div_ceil(inner)
+        }
+    };
     let (across, down) = (count(width), count(height));
     let tile = |position: f32, side: u32, tiles: u32| {
-        ((position as f64 * side as f64) / inner as f64).floor().clamp(0.0, (tiles - 1) as f64) as usize
+        ((position as f64 * side as f64) / inner as f64)
+            .floor()
+            .clamp(0.0, (tiles - 1) as f64) as usize
     };
 
     let mut groups: Vec<Vec<[u32; 3]>> = vec![Vec::new(); (across * down) as usize];
     for triangle in &mesh.ground_triangles {
-        let center = [0, 1].map(|k| triangle.iter().map(|&index| mesh.ground_uvs[index as usize][k]).sum::<f32>() / 3.0);
-        groups[tile(center[1], height, down) * across as usize + tile(center[0], width, across)].push(*triangle);
+        let center = [0, 1].map(|k| {
+            triangle
+                .iter()
+                .map(|&index| mesh.ground_uvs[index as usize][k])
+                .sum::<f32>()
+                / 3.0
+        });
+        groups[tile(center[1], height, down) * across as usize + tile(center[0], width, across)]
+            .push(*triangle);
     }
 
     groups
@@ -76,13 +91,22 @@ fn ground_parts(mesh: &Mesh, photo: &RgbImage) -> Vec<GroundPart> {
                 });
                 part.triangles.push(corners);
             }
-            let low = pixels.iter().fold([f64::INFINITY; 2], |low, p| [low[0].min(p[0]), low[1].min(p[1])]);
-            let high = pixels.iter().fold([f64::NEG_INFINITY; 2], |high, p| [high[0].max(p[0]), high[1].max(p[1])]);
+            let low = pixels.iter().fold([f64::INFINITY; 2], |low, p| {
+                [low[0].min(p[0]), low[1].min(p[1])]
+            });
+            let high = pixels.iter().fold([f64::NEG_INFINITY; 2], |high, p| {
+                [high[0].max(p[0]), high[1].max(p[1])]
+            });
             let left = (low[0].floor().max(0.0) as u32).min(width - 1);
             let top = (low[1].floor().max(0.0) as u32).min(height - 1);
-            let right = (high[0].ceil().max(0.0) as u32).clamp(left + 1, width).min(left + MAX_TEXTURE);
-            let bottom = (high[1].ceil().max(0.0) as u32).clamp(top + 1, height).min(top + MAX_TEXTURE);
-            part.photo = imageops::crop_imm(photo, left, top, right - left, bottom - top).to_image();
+            let right = (high[0].ceil().max(0.0) as u32)
+                .clamp(left + 1, width)
+                .min(left + MAX_TEXTURE);
+            let bottom = (high[1].ceil().max(0.0) as u32)
+                .clamp(top + 1, height)
+                .min(top + MAX_TEXTURE);
+            part.photo =
+                imageops::crop_imm(photo, left, top, right - left, bottom - top).to_image();
             part.uvs = pixels
                 .iter()
                 .map(|&[x, y]| {
@@ -99,7 +123,11 @@ fn ground_parts(mesh: &Mesh, photo: &RgbImage) -> Vec<GroundPart> {
 
 fn linear_light(shade: f32) -> f32 {
     let shade = shade.clamp(0.0, 1.0);
-    if shade <= 0.04045 { shade / 12.92 } else { ((shade + 0.055) / 1.055).powf(2.4) }
+    if shade <= 0.04045 {
+        shade / 12.92
+    } else {
+        ((shade + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 struct Chunk {
@@ -109,12 +137,24 @@ struct Chunk {
 
 fn chunks(triangles: &[[u32; 3]]) -> Vec<Chunk> {
     let mut chunks = Vec::new();
-    let mut current = Chunk { vertices: Vec::new(), triangles: Vec::new() };
+    let mut current = Chunk {
+        vertices: Vec::new(),
+        triangles: Vec::new(),
+    };
     let mut renumbered: HashMap<u32, u16> = HashMap::new();
     for triangle in triangles {
-        let fresh = triangle.iter().filter(|vertex| !renumbered.contains_key(vertex)).count();
+        let fresh = triangle
+            .iter()
+            .filter(|vertex| !renumbered.contains_key(vertex))
+            .count();
         if current.vertices.len() + fresh > MAX_CHUNK_VERTICES {
-            chunks.push(std::mem::replace(&mut current, Chunk { vertices: Vec::new(), triangles: Vec::new() }));
+            chunks.push(std::mem::replace(
+                &mut current,
+                Chunk {
+                    vertices: Vec::new(),
+                    triangles: Vec::new(),
+                },
+            ));
             renumbered.clear();
         }
         let corners = triangle.map(|vertex| {
@@ -160,7 +200,8 @@ impl Document {
         while self.bin.len() % 4 != 0 {
             self.bin.push(0);
         }
-        let mut view = json!({ "buffer": 0, "byteOffset": self.bin.len(), "byteLength": bytes.len() });
+        let mut view =
+            json!({ "buffer": 0, "byteOffset": self.bin.len(), "byteLength": bytes.len() });
         if let Some(target) = target {
             view["target"] = json!(target);
         }
@@ -179,9 +220,11 @@ impl Document {
 
     fn texture(&mut self, bytes: &[u8], mime: &str, sampler: usize) -> usize {
         let view = self.view(bytes, None, None);
-        self.images.push(json!({ "bufferView": view, "mimeType": mime }));
+        self.images
+            .push(json!({ "bufferView": view, "mimeType": mime }));
         let image = self.images.len() - 1;
-        self.textures.push(json!({ "source": image, "sampler": sampler }));
+        self.textures
+            .push(json!({ "source": image, "sampler": sampler }));
         self.textures.len() - 1
     }
 
@@ -191,14 +234,27 @@ impl Document {
             let quantized: Vec<[i16; 3]> = chunk
                 .vertices
                 .iter()
-                .map(|&vertex| up_y(surface.positions[vertex]).map(|value| (value / scale).round() as i16))
+                .map(|&vertex| {
+                    up_y(surface.positions[vertex]).map(|value| (value / scale).round() as i16)
+                })
                 .collect();
-            let (min, max) = quantized.iter().fold(([i16::MAX; 3], [i16::MIN; 3]), |(min, max), position| {
-                ([0, 1, 2].map(|k| min[k].min(position[k])), [0, 1, 2].map(|k| max[k].max(position[k])))
-            });
+            let (min, max) =
+                quantized
+                    .iter()
+                    .fold(([i16::MAX; 3], [i16::MIN; 3]), |(min, max), position| {
+                        (
+                            [0, 1, 2].map(|k| min[k].min(position[k])),
+                            [0, 1, 2].map(|k| max[k].max(position[k])),
+                        )
+                    });
             let bytes: Vec<u8> = quantized
                 .iter()
-                .flat_map(|position| position.iter().flat_map(|value| value.to_le_bytes()).chain([0, 0]))
+                .flat_map(|position| {
+                    position
+                        .iter()
+                        .flat_map(|value| value.to_le_bytes())
+                        .chain([0, 0])
+                })
                 .collect();
             let view = self.view(&bytes, Some(ARRAY_BUFFER), Some(8));
             let position = self.accessor(json!({
@@ -208,13 +264,20 @@ impl Document {
 
             let mut base_color = None;
             if let Some(uvs) = surface.uvs {
-                let chunk_uvs: Vec<[f32; 2]> = chunk.vertices.iter().map(|&vertex| uvs[vertex]).collect();
-                let low = chunk_uvs.iter().fold([f32::INFINITY; 2], |low, uv| [low[0].min(uv[0]), low[1].min(uv[1])]);
-                let high = chunk_uvs.iter().fold([f32::NEG_INFINITY; 2], |high, uv| [high[0].max(uv[0]), high[1].max(uv[1])]);
+                let chunk_uvs: Vec<[f32; 2]> =
+                    chunk.vertices.iter().map(|&vertex| uvs[vertex]).collect();
+                let low = chunk_uvs.iter().fold([f32::INFINITY; 2], |low, uv| {
+                    [low[0].min(uv[0]), low[1].min(uv[1])]
+                });
+                let high = chunk_uvs.iter().fold([f32::NEG_INFINITY; 2], |high, uv| {
+                    [high[0].max(uv[0]), high[1].max(uv[1])]
+                });
                 let span = [0, 1].map(|k| (high[k] - low[k]).max(1e-6));
                 let bytes: Vec<u8> = chunk_uvs
                     .iter()
-                    .flat_map(|uv| [0, 1].map(|k| (((uv[k] - low[k]) / span[k]) * 65_535.0).round() as u16))
+                    .flat_map(|uv| {
+                        [0, 1].map(|k| (((uv[k] - low[k]) / span[k]) * 65_535.0).round() as u16)
+                    })
                     .flat_map(|value| value.to_le_bytes())
                     .collect();
                 let view = self.view(&bytes, Some(ARRAY_BUFFER), None);
@@ -230,7 +293,10 @@ impl Document {
                     .vertices
                     .iter()
                     .flat_map(|&vertex| {
-                        colors[vertex].map(|channel| (linear_light(channel) * 255.0).round() as u8).into_iter().chain([0])
+                        colors[vertex]
+                            .map(|channel| (linear_light(channel) * 255.0).round() as u8)
+                            .into_iter()
+                            .chain([0])
                     })
                     .collect();
                 let view = self.view(&bytes, Some(ARRAY_BUFFER), Some(4));
@@ -238,7 +304,12 @@ impl Document {
                     "bufferView": view, "componentType": UNSIGNED_BYTE, "normalized": true, "count": count, "type": "VEC3",
                 })));
             }
-            let bytes: Vec<u8> = chunk.triangles.iter().flatten().flat_map(|index| index.to_le_bytes()).collect();
+            let bytes: Vec<u8> = chunk
+                .triangles
+                .iter()
+                .flatten()
+                .flat_map(|index| index.to_le_bytes())
+                .collect();
             let view = self.view(&bytes, Some(ELEMENT_ARRAY_BUFFER), None);
             let indices = self.accessor(json!({
                 "bufferView": view, "componentType": UNSIGNED_SHORT, "count": chunk.triangles.len() * 3, "type": "SCALAR",
@@ -255,7 +326,8 @@ impl Document {
                 "extensions": { "KHR_materials_unlit": {} },
             }));
             let material = self.materials.len() - 1;
-            let primitive = json!({ "attributes": attributes, "indices": indices, "material": material });
+            let primitive =
+                json!({ "attributes": attributes, "indices": indices, "material": material });
             if surface.landscape {
                 self.landscape.push(primitive);
             } else {
@@ -348,13 +420,15 @@ fn scene_extras(mesh: &Mesh) -> Value {
 
 fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError> {
     let parts = ground_parts(mesh, photo);
-    let jpegs: Vec<Result<Vec<u8>, image::ImageError>> = parts.par_iter().map(|part| jpeg(&part.photo)).collect();
+    let jpegs: Vec<Result<Vec<u8>, image::ImageError>> =
+        parts.par_iter().map(|part| jpeg(&part.photo)).collect();
     let pngs: Vec<Result<Vec<u8>, image::ImageError>> = mesh
         .facades
         .par_iter()
         .map(|facade| {
             let mut png = Vec::new();
-            facades::texture(facade.look, mesh.night).write_to(&mut Cursor::new(&mut png), ImageFormat::Png)?;
+            facades::texture(facade.look, mesh.night)
+                .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)?;
             Ok(png)
         })
         .collect();
@@ -394,7 +468,10 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
     });
     for (facade, png) in mesh.facades.iter().zip(pngs) {
         surfaces.push(Surface {
-            name: format!("{:?} {:?} facade", facade.look.material, facade.look.openings),
+            name: format!(
+                "{:?} {:?} facade",
+                facade.look.material, facade.look.openings
+            ),
             positions: &facade.positions,
             triangles: &facade.triangles,
             uvs: Some(&facade.uvs),
@@ -425,7 +502,12 @@ mod tests {
 
     fn square_on(photo_side: u32) -> (Mesh, RgbImage) {
         let mesh = Mesh {
-            ground_positions: vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [100.0, 100.0, 0.0], [0.0, 100.0, 0.0]],
+            ground_positions: vec![
+                [0.0, 0.0, 0.0],
+                [100.0, 0.0, 0.0],
+                [100.0, 100.0, 0.0],
+                [0.0, 100.0, 0.0],
+            ],
             ground_uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
             ground_colors: vec![[1.0, 1.0, 1.0]; 4],
             ground_triangles: vec![[0, 1, 2], [0, 2, 3]],
@@ -466,7 +548,10 @@ mod tests {
         let glb = glb_bytes(&mesh, &photo).unwrap();
 
         assert_eq!(&glb[0..4], b"glTF");
-        assert_eq!(u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize, glb.len());
+        assert_eq!(
+            u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize,
+            glb.len()
+        );
         assert_eq!(glb.len() % 4, 0);
     }
 
@@ -496,14 +581,20 @@ mod tests {
 
         let json = json_of(&glb_bytes(&mesh, &photo).unwrap());
 
-        let names: Vec<&str> = json["nodes"].as_array().unwrap().iter().map(|node| node["name"].as_str().unwrap()).collect();
+        let names: Vec<&str> = json["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| node["name"].as_str().unwrap())
+            .collect();
         assert_eq!(names, ["scene", "landscape"]);
         assert_eq!(json["meshes"][1]["primitives"].as_array().unwrap().len(), 1);
         assert_eq!(json["scenes"][0]["nodes"], json!([0, 1]));
     }
 
     #[test]
-    fn vertex_colors_are_stored_in_linear_light_as_gltf_wants_so_a_mid_gray_shade_stays_mid_gray_on_screen() {
+    fn vertex_colors_are_stored_in_linear_light_as_gltf_wants_so_a_mid_gray_shade_stays_mid_gray_on_screen()
+     {
         assert!((linear_light(0.5) - 0.214).abs() < 0.001);
         assert_eq!(linear_light(1.0), 1.0);
         assert_eq!(linear_light(0.0), 0.0);
@@ -517,7 +608,10 @@ mod tests {
 
         assert_eq!(parts.len(), 2);
         assert!(parts.iter().all(|part| part.photo.width() <= MAX_TEXTURE && part.photo.height() <= MAX_TEXTURE));
-        assert_eq!(parts.iter().map(|part| part.triangles.len()).sum::<usize>(), 2);
+        assert_eq!(
+            parts.iter().map(|part| part.triangles.len()).sum::<usize>(),
+            2
+        );
     }
 
     #[test]
@@ -533,12 +627,24 @@ mod tests {
 
     #[test]
     fn a_surface_too_large_for_16_bit_indices_is_cut_into_pieces_that_keep_every_triangle() {
-        let triangles: Vec<[u32; 3]> = (0..40_000).map(|index| [3 * index, 3 * index + 1, 3 * index + 2]).collect();
+        let triangles: Vec<[u32; 3]> = (0..40_000)
+            .map(|index| [3 * index, 3 * index + 1, 3 * index + 2])
+            .collect();
 
         let pieces = chunks(&triangles);
 
         assert_eq!(pieces.len(), 2);
-        assert!(pieces.iter().all(|piece| piece.vertices.len() <= MAX_CHUNK_VERTICES));
-        assert_eq!(pieces.iter().map(|piece| piece.triangles.len()).sum::<usize>(), 40_000);
+        assert!(
+            pieces
+                .iter()
+                .all(|piece| piece.vertices.len() <= MAX_CHUNK_VERTICES)
+        );
+        assert_eq!(
+            pieces
+                .iter()
+                .map(|piece| piece.triangles.len())
+                .sum::<usize>(),
+            40_000
+        );
     }
 }
