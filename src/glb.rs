@@ -89,6 +89,11 @@ fn ground_parts(mesh: &Mesh, photo: &RgbImage) -> Vec<GroundPart> {
     parts
 }
 
+fn linear_light(shade: f32) -> f32 {
+    let shade = shade.clamp(0.0, 1.0);
+    if shade <= 0.04045 { shade / 12.92 } else { ((shade + 0.055) / 1.055).powf(2.4) }
+}
+
 fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError> {
     let mut bin: Vec<u8> = Vec::new();
     let mut buffer_views = Vec::new();
@@ -225,7 +230,7 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
         if let Some(colors) = surface.colors {
             let bytes: Vec<u8> = colors
                 .iter()
-                .flat_map(|color| color.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8).into_iter().chain([0]))
+                .flat_map(|color| color.map(|channel| (linear_light(channel) * 255.0).round() as u8).into_iter().chain([0]))
                 .collect();
             let view = add_view(&mut bin, &bytes, Some(34962), Some(4));
             attributes.push(format!(
@@ -347,6 +352,13 @@ mod tests {
         assert_eq!(extras["night"], false);
         assert_eq!(extras["buildings"][0]["usage"], "Résidentiel");
         assert_eq!(extras["buildings"][0]["ring"][1][0], 10.0);
+    }
+
+    #[test]
+    fn vertex_colors_are_stored_in_linear_light_as_gltf_wants_so_a_mid_gray_shade_stays_mid_gray_on_screen() {
+        assert!((linear_light(0.5) - 0.214).abs() < 0.001);
+        assert_eq!(linear_light(1.0), 1.0);
+        assert_eq!(linear_light(0.0), 0.0);
     }
 
     #[test]

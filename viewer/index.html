@@ -38,7 +38,8 @@
 {
   "imports": {
     "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+    "three-mesh-bvh": "https://cdn.jsdelivr.net/npm/three-mesh-bvh@0.10.1/src/index.js"
   }
 }
 </script>
@@ -47,8 +48,15 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+import { acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from 'three-mesh-bvh';
+
+THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
+THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
+THREE.Mesh.prototype.raycast = acceleratedRaycast;
 
 const EYE_HEIGHT = 1.7;
+const WALK_FIELD_OF_VIEW = 70;
+const ORBIT_FIELD_OF_VIEW = 55;
 const ATMOSPHERES = {
   day: { top: '#5b8fd1', horizon: '#dce6ef', fog: '#cfdbe6', button: 'Night sky' },
   night: { top: '#0a1226', horizon: '#2c3852', fog: '#222b40', button: 'Day sky' },
@@ -135,13 +143,29 @@ function load(url, name, bytes) {
 function show(gltf, name, bytes) {
   if (model) {
     scene.remove(model);
-    model.traverse((object) => object.geometry?.dispose());
+    model.traverse((object) => {
+      object.geometry?.disposeBoundsTree();
+      object.geometry?.dispose();
+    });
   }
   clearSelection();
   model = gltf.scene;
   scene.add(model);
-  buildings = model.userData.buildings ?? [];
+  buildings = (model.userData.buildings ?? []).map((building) => {
+    const easts = building.ring.map(([east]) => east);
+    const norths = building.ring.map(([, north]) => north);
+    return {
+      ...building,
+      west: Math.min(...easts),
+      east: Math.max(...easts),
+      south: Math.min(...norths),
+      north: Math.max(...norths),
+    };
+  });
   setAtmosphere(model.userData.night ? 'night' : 'day');
+  model.traverse((object) => {
+    if (object.isMesh) object.geometry.computeBoundsTree();
+  });
 
   const box = new THREE.Box3().setFromObject(model);
   const center = box.getCenter(new THREE.Vector3());
@@ -223,31 +247,67 @@ function describe(building, height) {
   scene.add(outline);
 }
 
+function buildingAt(east, north) {
+  return buildings.find(
+    (building) =>
+      east >= building.west &&
+      east <= building.east &&
+      north >= building.south &&
+      north <= building.north &&
+      inside(building.ring, east, north),
+  );
+}
+
 const raycaster = new THREE.Raycaster();
+raycaster.firstHitOnly = true;
 const pointer = new THREE.Vector2();
 let pressedAt = null;
 renderer.domElement.addEventListener('pointerdown', (event) => { pressedAt = [event.clientX, event.clientY]; });
-renderer.domElement.addEventListener('pointerup', (event) => {
+function pick(event) {
   if (!model || walker.isLocked || !pressedAt) return;
-  const moved = Math.hypot(event.clientX - pressedAt[0], event.clientY - pressedAt[1]);
-  pressedAt = null;
-  if (moved > 5) return;
+  if (Math.hypot(event.clientX - pressedAt[0], event.clientY - pressedAt[1]) > 6) return;
   pointer.set((event.clientX / window.innerWidth) * 2 - 1, -(event.clientY / window.innerHeight) * 2 + 1);
   raycaster.setFromCamera(pointer, camera);
   const hit = raycaster.intersectObject(model, true)[0];
-  if (!hit) return clearSelection();
-  const within = hit.point.clone().addScaledVector(raycaster.ray.direction, 0.3);
-  const building = buildings.find((candidate) => inside(candidate.ring, within.x, -within.z));
-  if (building) describe(building, hit.point.y);
-  else clearSelection();
-});
+  if (!hit) {
+    clearSelection();
+    return;
+  }
+  const within = hit.point.clone().addScaledVector(raycaster.ray.direction, 0.4);
+  const building = buildingAt(within.x, -within.z) ?? buildingAt(hit.point.x, -hit.point.z);
+  if (building) {
+    describe(building, hit.point.y);
+  } else {
+    clearSelection();
+    const term = document.createElement('dt');
+    term.textContent = 'Here';
+    const detail = document.createElement('dd');
+    detail.textContent = 'no building outline';
+    panel.info.append(term, detail);
+  }
+}
+renderer.domElement.addEventListener('click', pick);
+renderer.domElement.addEventListener('dblclick', pick);
 
 const down = new THREE.Raycaster();
+down.firstHitOnly = true;
 down.ray.direction.set(0, -1, 0);
 function groundBelow(x, z, from) {
   down.ray.origin.set(x, from, z);
   const hit = down.intersectObject(model, true)[0];
   return hit ? hit.point.y : null;
+}
+
+function streetNear(x, z) {
+  for (let radius = 0; radius <= 60; radius += 2) {
+    const turns = Math.max(1, Math.round(radius));
+    for (let turn = 0; turn < turns; turn++) {
+      const angle = (turn / turns) * Math.PI * 2;
+      const [px, pz] = [x + Math.cos(angle) * radius, z + Math.sin(angle) * radius];
+      if (!buildingAt(px, -pz)) return [px, pz];
+    }
+  }
+  return [x, z];
 }
 
 function toggleWalk() {
@@ -260,18 +320,41 @@ panel.walk.addEventListener('click', toggleWalk);
 let eyeTarget = null;
 walker.addEventListener('lock', () => {
   orbit.enabled = false;
+  clearSelection();
   const box = new THREE.Box3().setFromObject(model);
-  const ground = groundBelow(orbit.target.x, orbit.target.z, box.max.y + 10) ?? orbit.target.y;
-  camera.position.set(orbit.target.x, ground + EYE_HEIGHT, orbit.target.z);
+  const [x, z] = streetNear(orbit.target.x, orbit.target.z);
+  const ground = groundBelow(x, z, box.max.y + 10) ?? orbit.target.y;
+  const looking = camera.getWorldDirection(new THREE.Vector3());
+  camera.position.set(x, ground + EYE_HEIGHT, z);
+  camera.rotation.set(0, Math.atan2(-looking.x, -looking.z), 0, 'YXZ');
+  camera.fov = WALK_FIELD_OF_VIEW;
+  camera.updateProjectionMatrix();
   eyeTarget = camera.position.y;
 });
 walker.addEventListener('unlock', () => {
   const ahead = new THREE.Vector3();
   camera.getWorldDirection(ahead);
   orbit.target.copy(camera.position).addScaledVector(ahead, 20);
+  camera.fov = ORBIT_FIELD_OF_VIEW;
+  camera.updateProjectionMatrix();
   orbit.enabled = true;
   orbit.update();
 });
+
+function walk(forward, sideways) {
+  const before = camera.position.clone();
+  walker.moveForward(forward);
+  walker.moveRight(sideways);
+  if (!buildingAt(camera.position.x, -camera.position.z)) return;
+  const tried = camera.position.clone();
+  for (const [x, z] of [[tried.x, before.z], [before.x, tried.z]]) {
+    if (!buildingAt(x, -z)) {
+      camera.position.set(x, camera.position.y, z);
+      return;
+    }
+  }
+  camera.position.set(before.x, camera.position.y, before.z);
+}
 
 const keys = new Set();
 addEventListener('keydown', (event) => {
@@ -288,24 +371,19 @@ addEventListener('resize', () => {
 });
 
 const clock = new THREE.Clock();
-let sinceGroundCheck = 0;
 renderer.setAnimationLoop(() => {
   const elapsed = Math.min(clock.getDelta(), 0.1);
   if (walker.isLocked) {
-    const step = (held('ShiftLeft', 'ShiftRight') ? 15 : 5) * elapsed;
+    const step = (held('ShiftLeft', 'ShiftRight') ? 12 : 4) * elapsed;
     const forward = (held('KeyW', 'ArrowUp') ? 1 : 0) - (held('KeyS', 'ArrowDown') ? 1 : 0);
     const sideways = (held('KeyD', 'ArrowRight') ? 1 : 0) - (held('KeyA', 'ArrowLeft') ? 1 : 0);
     if (forward || sideways) {
-      walker.moveForward(forward * step);
-      walker.moveRight(sideways * step);
-      sinceGroundCheck += elapsed;
-    }
-    if (sinceGroundCheck > 0.15) {
-      sinceGroundCheck = 0;
-      const ground = groundBelow(camera.position.x, camera.position.z, camera.position.y + 0.6);
+      const length = Math.hypot(forward, sideways);
+      walk((forward / length) * step, (sideways / length) * step);
+      const ground = groundBelow(camera.position.x, camera.position.z, camera.position.y);
       if (ground !== null) eyeTarget = ground + EYE_HEIGHT;
     }
-    if (eyeTarget !== null) camera.position.y += (eyeTarget - camera.position.y) * Math.min(1, elapsed * 10);
+    if (eyeTarget !== null) camera.position.y += (eyeTarget - camera.position.y) * Math.min(1, elapsed * 12);
   } else {
     orbit.update();
   }

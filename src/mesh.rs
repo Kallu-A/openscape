@@ -36,10 +36,10 @@ impl Mesh {
         self.night = true;
         for color in &mut self.ground_colors {
             let [red, green, blue] = *color;
-            *color = [red * 0.38, green * 0.4, blue * 0.5];
+            *color = [red * 0.62, green * 0.64, blue * 0.74];
         }
         for color in &mut self.painted_colors {
-            *color = color.map(|channel| channel * 0.3);
+            *color = color.map(|channel| channel * 0.55);
         }
     }
 }
@@ -96,7 +96,7 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
         .par_iter()
         .map(|&[x, y, z]| {
             let light = openness(surface, x, y, z);
-            let tint = if relief.water.at(x, y).is_nan() { [1.0, 1.0, 1.0] } else { [0.82, 0.92, 1.0] };
+            let tint = if relief.water.at(x, y).is_nan() { [1.0, 1.0, 1.0] } else { [0.9, 0.96, 1.0] };
             tint.map(|channel| (channel * light) as f32)
         })
         .collect();
