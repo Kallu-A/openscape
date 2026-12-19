@@ -46,18 +46,18 @@ impl Grid {
     }
 
     pub fn raise(&mut self, x: f64, y: f64, z: f64) {
-        if let Some(index) = self.index(x, y) {
-            if self.values[index].is_nan() || self.values[index] < z {
-                self.values[index] = z;
-            }
+        if let Some(index) = self.index(x, y)
+            && (self.values[index].is_nan() || self.values[index] < z)
+        {
+            self.values[index] = z;
         }
     }
 
     pub fn lower(&mut self, x: f64, y: f64, z: f64) {
-        if let Some(index) = self.index(x, y) {
-            if self.values[index].is_nan() || self.values[index] > z {
-                self.values[index] = z;
-            }
+        if let Some(index) = self.index(x, y)
+            && (self.values[index].is_nan() || self.values[index] > z)
+        {
+            self.values[index] = z;
         }
     }
 

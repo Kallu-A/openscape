@@ -15,7 +15,7 @@ impl Mesh {
             ..Mesh::default()
         };
 
-        for (place, (vertices, triangles)) in
+        for (place, Share { vertices, triangles, .. }) in
             share_out(&self.ground_triangles, &self.ground_positions, key)
         {
             let tile = tiles.entry(place).or_insert_with(blank);
@@ -33,7 +33,7 @@ impl Mesh {
                 .collect();
             tile.ground_triangles = triangles;
         }
-        for (place, (vertices, triangles)) in
+        for (place, Share { vertices, triangles, .. }) in
             share_out(&self.painted_triangles, &self.painted_positions, key)
         {
             let tile = tiles.entry(place).or_insert_with(blank);
@@ -48,7 +48,7 @@ impl Mesh {
             tile.painted_triangles = triangles;
         }
         for facade in &self.facades {
-            for (place, (vertices, triangles)) in
+            for (place, Share { vertices, triangles, .. }) in
                 share_out(&facade.triangles, &facade.positions, key)
             {
                 tiles
@@ -82,29 +82,32 @@ impl Mesh {
     }
 }
 
+#[derive(Default)]
+struct Share {
+    vertices: Vec<usize>,
+    triangles: Vec<[u32; 3]>,
+    renumbered: HashMap<u32, u32>,
+}
+
 fn share_out(
     triangles: &[[u32; 3]],
     positions: &[[f32; 3]],
     key: impl Fn([f32; 3]) -> [i32; 2],
-) -> BTreeMap<[i32; 2], (Vec<usize>, Vec<[u32; 3]>)> {
-    let mut shares: BTreeMap<[i32; 2], (Vec<usize>, Vec<[u32; 3]>, HashMap<u32, u32>)> =
-        BTreeMap::new();
+) -> BTreeMap<[i32; 2], Share> {
+    let mut shares: BTreeMap<[i32; 2], Share> = BTreeMap::new();
     for triangle in triangles {
         let corners = triangle.map(|vertex| positions[vertex as usize]);
         let center = [0, 1, 2].map(|k| corners.iter().map(|corner| corner[k]).sum::<f32>() / 3.0);
-        let (vertices, renumbered_triangles, renumbered) = shares.entry(key(center)).or_default();
+        let share = shares.entry(key(center)).or_default();
         let renumbered_triangle = triangle.map(|vertex| {
-            *renumbered.entry(vertex).or_insert_with(|| {
-                vertices.push(vertex as usize);
-                vertices.len() as u32 - 1
+            *share.renumbered.entry(vertex).or_insert_with(|| {
+                share.vertices.push(vertex as usize);
+                share.vertices.len() as u32 - 1
             })
         });
-        renumbered_triangles.push(renumbered_triangle);
+        share.triangles.push(renumbered_triangle);
     }
     shares
-        .into_iter()
-        .map(|(place, (vertices, triangles, _))| (place, (vertices, triangles)))
-        .collect()
 }
 
 #[cfg(test)]

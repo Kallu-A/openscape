@@ -82,7 +82,7 @@ impl Walls<'_> {
             .is_some_and(|distance| distance < 0.6);
         let flats = style.look.openings == Openings::Windows;
 
-        let mut pieces: Vec<(Look, Vec<[f64; 3]>, [f64; 3], f64)> = Vec::new();
+        let mut pieces = Vec::new();
         if street_facade && flats {
             let ground_floor = base + style.floor_height;
             let street = if style.shops {
@@ -91,7 +91,12 @@ impl Walls<'_> {
                 Openings::Entrance
             };
             let (below, above) = split_at_height(&quad_corners, ground_floor);
-            pieces.push((style.look.with_openings(street), below, color, base));
+            pieces.push(Piece {
+                look: style.look.with_openings(street),
+                polygon: below,
+                color,
+                bottom: base,
+            });
             let roof_line = if style.mansard {
                 top - style.floor_height
             } else {
@@ -100,41 +105,62 @@ impl Walls<'_> {
             if roof_line - 0.5 > ground_floor {
                 let (floors, rest) = split_at_height(&above, roof_line - 0.5);
                 let (band, roof) = split_at_height(&rest, roof_line);
-                pieces.push((style.look, floors, color, base));
-                pieces.push((
-                    Look::plain(Openings::Blind, Material::Render),
-                    band,
-                    cornice,
-                    base,
-                ));
-                pieces.push((
-                    Look::plain(Openings::Mansard, Material::Render),
-                    roof,
-                    zinc,
-                    roof_line,
-                ));
+                pieces.push(Piece {
+                    look: style.look,
+                    polygon: floors,
+                    color,
+                    bottom: base,
+                });
+                pieces.push(Piece {
+                    look: Look::plain(Openings::Blind, Material::Render),
+                    polygon: band,
+                    color: cornice,
+                    bottom: base,
+                });
+                pieces.push(Piece {
+                    look: Look::plain(Openings::Mansard, Material::Render),
+                    polygon: roof,
+                    color: zinc,
+                    bottom: roof_line,
+                });
             } else {
-                pieces.push((style.look, above, color, base));
+                pieces.push(Piece {
+                    look: style.look,
+                    polygon: above,
+                    color,
+                    bottom: base,
+                });
             }
         } else if street_facade {
-            pieces.push((style.look, quad_corners.to_vec(), color, base));
-        } else if on_outline || building.is_none() {
-            pieces.push((
-                style.look.with_openings(Openings::Blind),
-                quad_corners.to_vec(),
+            pieces.push(Piece {
+                look: style.look,
+                polygon: quad_corners.to_vec(),
                 color,
-                base,
-            ));
+                bottom: base,
+            });
+        } else if on_outline || building.is_none() {
+            pieces.push(Piece {
+                look: style.look.with_openings(Openings::Blind),
+                polygon: quad_corners.to_vec(),
+                color,
+                bottom: base,
+            });
         } else {
-            pieces.push((
-                Look::plain(Openings::Zinc, Material::Render),
-                quad_corners.to_vec(),
-                zinc,
-                base,
-            ));
+            pieces.push(Piece {
+                look: Look::plain(Openings::Zinc, Material::Render),
+                polygon: quad_corners.to_vec(),
+                color: zinc,
+                bottom: base,
+            });
         }
 
-        for (look, polygon, color, bottom) in pieces {
+        for Piece {
+            look,
+            polygon,
+            color,
+            bottom,
+        } in pieces
+        {
             let span = polygon
                 .iter()
                 .map(|corner| corner[2])
@@ -186,6 +212,13 @@ fn facade_surface(facades: &mut Vec<FacadeSurface>, look: Look) -> &mut FacadeSu
         }
     };
     &mut facades[index]
+}
+
+struct Piece {
+    look: Look,
+    polygon: Vec<[f64; 3]>,
+    color: [f64; 3],
+    bottom: f64,
 }
 
 fn split_at_height(polygon: &[[f64; 3]], level: f64) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {

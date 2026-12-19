@@ -176,10 +176,10 @@ fn lit(openings: Openings, bay: u32, floor: u32) -> bool {
 
 fn material_shade(material: Material, column: u32, row: u32) -> f64 {
     let joint = match material {
-        Material::Brick => row % 4 == 0 || (column + (row / 4 % 2) * 4) % 8 == 0,
-        Material::Stone => row % 10 == 0 || (column + (row / 10 % 2) * 8) % 16 == 0,
-        Material::Concrete => row % 32 == 0 || column % 32 == 0,
-        Material::Wood => column % 6 == 0,
+        Material::Brick => row.is_multiple_of(4) || (column + (row / 4 % 2) * 4).is_multiple_of(8),
+        Material::Stone => row.is_multiple_of(10) || (column + (row / 10 % 2) * 8).is_multiple_of(16),
+        Material::Concrete => row.is_multiple_of(32) || column.is_multiple_of(32),
+        Material::Wood => column.is_multiple_of(6),
         Material::Render => false,
     };
     if joint { 0.84 } else { 1.0 }
@@ -204,7 +204,7 @@ fn window(look: Look, column: u32, row: u32) -> Option<([f64; 3], bool)> {
     let railing = look.railings
         && (left..right).contains(&column)
         && (bottom - 9..bottom).contains(&row)
-        && (row == bottom - 9 || column % 3 == 0);
+        && (row == bottom - 9 || column.is_multiple_of(3));
     let shutter = look.shutters > 0
         && ((left - 10..left - 2).contains(&column) || (right + 2..right + 10).contains(&column))
         && (top - 2..bottom + 2).contains(&row);
@@ -215,7 +215,7 @@ fn window(look: Look, column: u32, row: u32) -> Option<([f64; 3], bool)> {
     } else if frame || sill {
         Some((gray(1.0), false))
     } else if shutter {
-        let slat = if row % 3 == 0 { 0.85 } else { 1.0 };
+        let slat = if row.is_multiple_of(3) { 0.85 } else { 1.0 };
         Some((
             SHUTTER_COLORS[look.shutters as usize - 1].map(|channel| channel * slat),
             false,
@@ -233,7 +233,7 @@ fn door(column: u32, row: u32) -> Option<([f64; 3], bool)> {
         offset.abs() < half && (row as f64 >= spring || (spring - row as f64).hypot(offset) < half)
     };
     if arch(2.0) {
-        Some((gray(if column % 10 == 0 { 0.18 } else { 0.26 }), false))
+        Some((gray(if column.is_multiple_of(10) { 0.18 } else { 0.26 }), false))
     } else if arch(0.0) {
         Some((gray(1.0), false))
     } else {
@@ -290,7 +290,7 @@ fn opening_color(look: Look, column: u32, row: u32, bay: u32) -> ([f64; 3], bool
         }
         Openings::Mansard | Openings::Zinc => {
             let offset = (column as f64 - 31.5).abs();
-            let dormer = look.openings == Openings::Mansard && bay % 2 == 0;
+            let dormer = look.openings == Openings::Mansard && bay.is_multiple_of(2);
             if dormer && (25..39).contains(&column) && (22..56).contains(&row) {
                 (gray(0.2), true)
             } else if dormer && (22..42).contains(&column) && (16..58).contains(&row) {
@@ -298,11 +298,11 @@ fn opening_color(look: Look, column: u32, row: u32, bay: u32) -> ([f64; 3], bool
             } else if dormer && (6..16).contains(&row) && offset < (row - 6) as f64 * 1.1 {
                 (gray(0.75), false)
             } else {
-                (gray(if column % 8 == 0 { 0.8 } else { 1.0 }), false)
+                (gray(if column.is_multiple_of(8) { 0.8 } else { 1.0 }), false)
             }
         }
         Openings::HighBand => {
-            if (8..20).contains(&row) && column % 16 != 0 {
+            if (8..20).contains(&row) && !column.is_multiple_of(16) {
                 (gray(0.35), true)
             } else {
                 (gray(1.0), false)

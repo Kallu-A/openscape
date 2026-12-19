@@ -106,8 +106,10 @@ impl Country for France {
                     piece,
                 )?;
                 let heights = bytes
-                    .chunks_exact(4)
-                    .map(|value| f32::from_le_bytes([value[0], value[1], value[2], value[3]]))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&value| f32::from_le_bytes(value))
                     .collect();
                 Ok((piece, heights))
             })

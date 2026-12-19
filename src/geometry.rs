@@ -25,7 +25,7 @@ pub fn encloses(rings: &[Ring], x: f64, y: f64) -> bool {
 }
 
 pub fn noise(x: f64, y: f64, salt: f64) -> f64 {
-    ((x * 12.9898 + y * 78.233 + salt).sin() * 43_758.5453)
+    ((x * 12.9898 + y * 78.233 + salt).sin() * 43_758.545_3)
         .fract()
         .abs()
 }
