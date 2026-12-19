@@ -1,3 +1,4 @@
+use crate::grid::Grid;
 use crate::scene::Area;
 use image::{ImageFormat, RgbImage, imageops};
 use rayon::prelude::*;
@@ -138,6 +139,101 @@ pub fn water(area: &Area) -> Result<Vec<Vec<Vec<[f64; 2]>>>, Box<dyn Error>> {
         .filter(|feature| feature["properties"]["position_par_rapport_au_sol"].as_str() == Some("0"))
         .map(|feature| rings(&feature["geometry"]))
         .collect())
+}
+
+pub struct Vegetation {
+    pub nature: String,
+    pub rings: Vec<Vec<[f64; 2]>>,
+}
+
+pub fn vegetation(area: &Area) -> Result<Vec<Vegetation>, Box<dyn Error>> {
+    let bbox = format!(
+        "{},{},{},{},urn:ogc:def:crs:EPSG::2154",
+        area.min_x, area.min_y, area.max_x, area.max_y
+    );
+    let mut response = call(|| {
+        ureq::get("https://data.geopf.fr/wfs/ows")
+            .query("SERVICE", "WFS")
+            .query("VERSION", "2.0.0")
+            .query("REQUEST", "GetFeature")
+            .query("TYPENAMES", "BDTOPO_V3:zone_de_vegetation")
+            .query("OUTPUTFORMAT", "application/json")
+            .query("SRSNAME", "EPSG:2154")
+            .query("BBOX", &bbox)
+            .query("PROPERTYNAME", "geometrie,nature")
+            .query("COUNT", "5000")
+            .call()
+    })?;
+    let text = response.body_mut().with_config().limit(u64::MAX).read_to_string()?;
+    let body: Value = serde_json::from_str(&text)?;
+    let features = body["features"].as_array().ok_or("unexpected answer from the BD TOPO vegetation index")?;
+    Ok(features
+        .iter()
+        .map(|feature| Vegetation {
+            nature: feature["properties"]["nature"].as_str().unwrap_or_default().to_string(),
+            rings: rings(&feature["geometry"]),
+        })
+        .collect())
+}
+
+pub fn terrain(area: &Area) -> Result<Grid, Box<dyn Error>> {
+    let mut terrain = Grid::new(area, 1.0);
+    let (columns, rows) = (terrain.columns() as u32, terrain.rows() as u32);
+    let tile = 2000;
+    let pieces: Vec<(u32, u32)> = (0..rows.div_ceil(tile))
+        .flat_map(|row| (0..columns.div_ceil(tile)).map(move |column| (column * tile, row * tile)))
+        .collect();
+    let downloaded: Vec<Result<(u32, u32, u32, u32, Vec<f32>), String>> = pieces
+        .par_iter()
+        .map(|&(left, top)| {
+            let (width, height) = (tile.min(columns - left), tile.min(rows - top));
+            let top_edge = area.min_y + (rows - top) as f64;
+            let bbox = format!(
+                "{},{},{},{}",
+                area.min_x + left as f64,
+                top_edge - height as f64,
+                area.min_x + (left + width) as f64,
+                top_edge
+            );
+            let (width_text, height_text) = (width.to_string(), height.to_string());
+            let download = || -> Result<Vec<f32>, Box<dyn Error>> {
+                let mut response = call(|| {
+                    ureq::get("https://data.geopf.fr/wms-r")
+                        .query("SERVICE", "WMS")
+                        .query("VERSION", "1.3.0")
+                        .query("REQUEST", "GetMap")
+                        .query("LAYERS", "ELEVATION.ELEVATIONGRIDCOVERAGE.HIGHRES")
+                        .query("STYLES", "")
+                        .query("FORMAT", "image/x-bil;bits=32")
+                        .query("CRS", "EPSG:2154")
+                        .query("BBOX", &bbox)
+                        .query("WIDTH", &width_text)
+                        .query("HEIGHT", &height_text)
+                        .call()
+                })?;
+                let bytes = response.body_mut().with_config().limit(u64::MAX).read_to_vec()?;
+                Ok(bytes.chunks_exact(4).map(|value| f32::from_le_bytes([value[0], value[1], value[2], value[3]])).collect())
+            };
+            download().map(|heights| (left, top, width, height, heights)).map_err(|error| error.to_string())
+        })
+        .collect();
+    for piece in downloaded {
+        let (left, top, width, height, heights) = piece?;
+        for row in 0..height {
+            for column in 0..width {
+                let Some(&value) = heights.get((row * width + column) as usize) else {
+                    continue;
+                };
+                if value > -1000.0 {
+                    let x = area.min_x + (left + column) as f64 + 0.5;
+                    let y = area.min_y + (rows - top - row) as f64 - 0.5;
+                    terrain.set(x, y, value as f64);
+                }
+            }
+        }
+    }
+    terrain.fill_holes(0.0);
+    Ok(terrain)
 }
 
 fn rings(geometry: &Value) -> Vec<Vec<[f64; 2]>> {

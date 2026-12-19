@@ -9,6 +9,7 @@ mod range_reader;
 mod relief;
 mod roofs;
 mod scene;
+mod stand_in;
 mod trees;
 
 use clap::Parser;
@@ -42,21 +43,38 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("{} (Lambert-93 {:.0}, {:.0})", place.label, place.x, place.y);
     let area = Area::around(place.x, place.y, args.radius);
 
+    let buildings = geoplateforme::buildings(&area).unwrap_or_else(|error| {
+        println!("no building outlines, one facade color for all: {error}");
+        Vec::new()
+    });
+    println!("{} building outlines", buildings.len());
+
     let tiles = geoplateforme::lidar_tiles(&area)?;
-    if tiles.is_empty() {
-        return Err("LiDAR HD does not cover this place yet".into());
-    }
-    for url in &tiles {
-        println!("reading {url}");
-    }
-    let read: Vec<Result<Vec<LidarPoint>, String>> = tiles
-        .par_iter()
-        .map(|url| scene::read_points(url, &area).map_err(|error| format!("{url}: {error}")))
-        .collect();
-    let mut points = Vec::new();
-    for tile in read {
-        points.extend(tile?);
-    }
+    let points = if tiles.is_empty() {
+        println!(
+            "LiDAR HD does not cover this place yet: ground from the RGE ALTI terrain model, \
+             buildings raised to their BD TOPO height with flat roofs, trees sown in the BD TOPO woods"
+        );
+        let terrain = geoplateforme::terrain(&area)?;
+        let vegetation = geoplateforme::vegetation(&area).unwrap_or_else(|error| {
+            println!("no vegetation outlines: {error}");
+            Vec::new()
+        });
+        stand_in::points(&area, &terrain, &buildings, &vegetation)
+    } else {
+        for url in &tiles {
+            println!("reading {url}");
+        }
+        let read: Vec<Result<Vec<LidarPoint>, String>> = tiles
+            .par_iter()
+            .map(|url| scene::read_points(url, &area).map_err(|error| format!("{url}: {error}")))
+            .collect();
+        let mut points = Vec::new();
+        for tile in read {
+            points.extend(tile?);
+        }
+        points
+    };
     if points.is_empty() {
         return Err("no LiDAR point in this area".into());
     }
@@ -73,11 +91,6 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     println!("downloading the aerial photo");
     let photo = scene::lift_shadows(&geoplateforme::aerial_photo(&area)?);
-    let buildings = geoplateforme::buildings(&area).unwrap_or_else(|error| {
-        println!("no building outlines, one facade color for all: {error}");
-        Vec::new()
-    });
-    println!("{} building outlines", buildings.len());
     let water = geoplateforme::water(&area).unwrap_or_else(|error| {
         println!("no water outlines: {error}");
         Vec::new()

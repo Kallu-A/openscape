@@ -272,7 +272,7 @@ fn cut_to_outlines(surface: &mut Grid, buildings: &Grid) {
     }
 }
 
-fn encloses(rings: &[Vec<[f64; 2]>], x: f64, y: f64) -> bool {
+pub fn encloses(rings: &[Vec<[f64; 2]>], x: f64, y: f64) -> bool {
     let mut inside = false;
     for ring in rings {
         for (a, b) in ring.iter().zip(ring.iter().skip(1)) {
