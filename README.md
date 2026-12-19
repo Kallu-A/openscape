@@ -51,7 +51,7 @@ cd openscape
 cargo run --release -- "place du capitole toulouse"
 ```
 
-Build with `--release`: the debug build is many times slower on the roof fitting and the photo work. For the full detail the place should be covered by LiDAR HD, most of mainland France by now (see the [LiDAR HD page](https://geoservices.ign.fr/lidarhd)); elsewhere the scene falls back to the terrain model and BD TOPO heights. The viewer only needs a recent browser with WebGL 2.
+Build with `--release`: the debug build is many times slower on the roof fitting and the photo work. The release build is linked whole (`lto`, one codegen unit), so it takes a minute longer to compile and runs faster. For the full detail the place should be covered by LiDAR HD, most of mainland France by now (see the [LiDAR HD page](https://geoservices.ign.fr/lidarhd)); elsewhere the scene falls back to the terrain model and BD TOPO heights. The viewer only needs a recent browser with WebGL 2.
 
 ## Troubleshooting
 
