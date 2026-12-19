@@ -32,6 +32,19 @@ impl RangeReader {
         let range = format!("bytes={}-{}", self.position, end - 1);
         let mut response =
             call(|| ureq::get(&self.url).header("Range", &range).call()).map_err(io::Error::other)?;
+        let answered_from = response
+            .headers()
+            .get("content-range")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("bytes "))
+            .and_then(|value| value.split('-').next())
+            .and_then(|value| value.parse::<u64>().ok());
+        if answered_from != Some(self.position) {
+            return Err(io::Error::other(format!(
+                "the LiDAR tile server did not answer the byte range {range} (status {})",
+                response.status()
+            )));
+        }
         self.chunk = response
             .body_mut()
             .with_config()

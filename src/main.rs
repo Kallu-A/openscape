@@ -6,6 +6,7 @@ mod scene;
 use clap::Parser;
 use scene::Area;
 use std::error::Error;
+use std::fs;
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -16,9 +17,9 @@ struct Args {
     /// Half the side of the square kept around the address, in meters
     #[arg(long, default_value_t = 100.0)]
     radius: f64,
-    /// PLY file to write
-    #[arg(short, long, default_value = "scene.ply")]
-    output: PathBuf,
+    /// PLY file to write, res/<address>.ply by default
+    #[arg(short, long)]
+    output: Option<PathBuf>,
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -40,13 +41,47 @@ fn main() -> Result<(), Box<dyn Error>> {
     if points.is_empty() {
         return Err("no LiDAR point in this area".into());
     }
-    println!("{} points", points.len());
+    let share = |classes: &[u8]| {
+        points.iter().filter(|point| classes.contains(&point.class)).count() * 100 / points.len()
+    };
+    println!(
+        "{} points: ground {}%, buildings {}%, vegetation {}%",
+        points.len(),
+        share(&[2]),
+        share(&[6]),
+        share(&[3, 4, 5])
+    );
 
     println!("downloading the aerial photo");
     let photo = geoplateforme::aerial_photo(&area)?;
     let scene = scene::colorize(&points, &photo, &area);
 
-    ply::write(&args.output, &scene)?;
-    println!("wrote {}", args.output.display());
+    let output = args
+        .output
+        .unwrap_or_else(|| PathBuf::from("res").join(format!("{}.ply", file_name(&place.label))));
+    if let Some(folder) = output.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    ply::write(&output, &scene)?;
+    println!("wrote {}", output.display());
     Ok(())
+}
+
+fn file_name(label: &str) -> String {
+    label
+        .to_lowercase()
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_result_file_is_named_after_the_address() {
+        assert_eq!(file_name("Place du Capitole 31000 Toulouse"), "place-du-capitole-31000-toulouse");
+    }
 }

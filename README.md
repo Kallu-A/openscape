@@ -3,8 +3,10 @@
 Type a French address, get a colored 3D scene of the place, in Rust, from open data only.
 
 ```sh
-lidar-scene "place du capitole toulouse" --radius 100 -o capitole.ply
+lidar-scene "place du capitole toulouse" --radius 100
 ```
+
+The scene is written to `res/place-du-capitole-31000-toulouse.ply`, or wherever `-o` says.
 
 The scene comes from the airborne laser scan of France ([LiDAR HD](https://geoservices.ign.fr/lidarhd), 10 to 50 points per square meter), colored with the aerial photo ([BD ORTHO](https://geoservices.ign.fr/bdortho), 20 cm per pixel). Both are published by IGN under the Licence Ouverte 2.0: free to use, share and sell, as long as you credit "IGN".
 
