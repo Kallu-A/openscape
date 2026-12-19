@@ -37,9 +37,9 @@ struct Args {
     /// Winter scene for the GLB: snow on the ground, roofs and trees
     #[arg(long)]
     winter: bool,
-    /// Radius of the low-detail landscape around the scene, in kilometers; 0 for none
-    #[arg(long, default_value_t = 5.0)]
-    horizon: f64,
+    /// Leave out the low-detail landscape that otherwise stretches one radius beyond the scene on every side
+    #[arg(long)]
+    no_horizon: bool,
     /// Write 200 m tiles and a scene.json the viewer loads progressively, instead of one GLB
     #[arg(long)]
     tiles: bool,
@@ -122,11 +122,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     let scene = scene::colorize(&points, &photo, &area, &relief);
     let mut mesh = mesh::build(&relief, &photo, &buildings, &area);
     println!("{} lamp posts, {} chimney stacks", relief.lamps.len(), relief.chimneys.len());
-    if args.horizon > 0.0 {
-        println!("downloading the landscape {} km around", args.horizon);
-        let wide = Area::around(place.x, place.y, args.horizon * 1000.0);
-        let landscape = geoplateforme::terrain(&wide, 25.0)
-            .and_then(|terrain| Ok((terrain, scene::lift_shadows(&geoplateforme::aerial_photo(&wide, 5.0)?))));
+    if !args.no_horizon {
+        println!("downloading the landscape {:.0} m around", args.radius);
+        let wide = Area::around(place.x, place.y, 2.0 * args.radius);
+        let side = 4.0 * args.radius;
+        let terrain_cell = (side / 160.0).clamp(1.0, 25.0);
+        let photo_resolution = (side / 2000.0).clamp(1.0, 5.0);
+        let landscape = geoplateforme::terrain(&wide, terrain_cell).and_then(|terrain| {
+            Ok((terrain, scene::lift_shadows(&geoplateforme::aerial_photo(&wide, photo_resolution)?)))
+        });
         match landscape {
             Ok((terrain, wide_photo)) => {
                 let wide_photo = if args.winter { scene::snow(&wide_photo) } else { wide_photo };
