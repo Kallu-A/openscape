@@ -12,6 +12,8 @@ pub struct Relief {
     pub crowns: Grid,
     pub photo_top: Grid,
     pub buildings: Grid,
+    pub bridges: Grid,
+    pub water: Grid,
     pub facade: [f64; 3],
     pub canopy: [f64; 3],
     pub building_facades: Vec<Option<[f64; 3]>>,
@@ -31,10 +33,14 @@ impl Relief {
         let mut top = Grid::new(area, 0.5);
         let mut surface = Grid::new(area, 0.5);
         let mut crowns = Grid::new(area, 0.5);
+        let mut bridges = Grid::new(area, 0.5);
         for point in points {
             let [x, y, z] = point.position;
             if point.class == 2 {
                 ground.lower(x, y, z);
+            }
+            if point.class == 17 {
+                bridges.raise(x, y, z);
             }
             top.raise(x, y, z);
             if point.class == 5 {
@@ -48,6 +54,7 @@ impl Relief {
         surface.fill_holes(lowest);
         let building_cells = building_grid(buildings, area);
         clear_poles(&mut surface, &building_cells, area);
+        cut_to_outlines(&mut surface, &building_cells);
         roofs::flatten(&mut surface, &building_cells, buildings.len());
         let lean = estimate_lean(&top, &ground, photo, area);
         let mut relief = Self {
@@ -57,6 +64,8 @@ impl Relief {
             crowns,
             photo_top: Grid::new(area, 0.5),
             buildings: building_cells,
+            bridges,
+            water: Grid::new(area, 0.5),
             facade: [200.0, 188.0, 168.0],
             canopy: [80.0, 105.0, 65.0],
             building_facades: vec![None; buildings.len()],
@@ -113,6 +122,29 @@ impl Relief {
             })
             .collect();
         relief
+    }
+
+    pub fn lay_water(&mut self, water: &[Vec<Vec<[f64; 2]>>]) {
+        for rings in water {
+            let corners = rings.iter().flatten();
+            let low = corners.clone().fold([f64::INFINITY; 2], |low, p| [low[0].min(p[0]), low[1].min(p[1])]);
+            let high = corners.fold([f64::NEG_INFINITY; 2], |high, p| [high[0].max(p[0]), high[1].max(p[1])]);
+            let open: Vec<(f64, f64)> = self
+                .surface
+                .cell_centers_between(low, high)
+                .filter(|&(x, y)| encloses(rings, x, y) && self.bridges.at(x, y).is_nan())
+                .collect();
+            if open.is_empty() {
+                continue;
+            }
+            let mut heights: Vec<f64> = open.iter().map(|&(x, y)| self.surface.at(x, y)).collect();
+            heights.sort_by(f64::total_cmp);
+            let level = heights[heights.len() / 20];
+            for (x, y) in open {
+                self.surface.set(x, y, level);
+                self.water.set(x, y, level);
+            }
+        }
     }
 
     pub fn on_photo(&self, [x, y, z]: [f64; 3]) -> [f64; 2] {
@@ -196,6 +228,43 @@ fn clear_poles(surface: &mut Grid, buildings: &Grid, area: &Area) {
                 surface.set(x, y, opened);
             }
         }
+    }
+}
+
+fn cut_to_outlines(surface: &mut Grid, buildings: &Grid) {
+    let step = surface.cell_size();
+    let around = |x: f64, y: f64, reach: i32| {
+        (-reach..=reach).flat_map(move |i| (-reach..=reach).map(move |j| (x + i as f64 * step, y + j as f64 * step)))
+    };
+    let mut changes = Vec::new();
+    for (x, y) in surface.cell_centers() {
+        let z = surface.at(x, y);
+        let building = buildings.at(x, y);
+        if building.is_nan() {
+            if around(x, y, 2).all(|(nx, ny)| buildings.at(nx, ny).is_nan()) {
+                continue;
+            }
+            let street = around(x, y, 3)
+                .filter(|&(nx, ny)| buildings.at(nx, ny).is_nan())
+                .map(|(nx, ny)| surface.at(nx, ny))
+                .fold(f64::NAN, f64::min);
+            if z > street + 2.5 {
+                changes.push((x, y, street));
+            }
+        } else {
+            let mut roof: Vec<f64> = around(x, y, 3)
+                .filter(|&(nx, ny)| buildings.at(nx, ny) == building)
+                .map(|(nx, ny)| surface.at(nx, ny))
+                .collect();
+            roof.sort_by(f64::total_cmp);
+            let typical = roof[roof.len() / 2];
+            if z < typical - 2.5 {
+                changes.push((x, y, typical));
+            }
+        }
+    }
+    for (x, y, z) in changes {
+        surface.set(x, y, z);
     }
 }
 
@@ -293,6 +362,61 @@ mod tests {
         assert_eq!(grid.at(7.0, 7.0), 0.0);
         assert!(grid.at(0.0, 0.0).is_nan());
         assert!(grid.at(15.0, 0.0).is_nan());
+    }
+
+    #[test]
+    fn a_roof_shifted_off_its_outline_is_cut_back_onto_it() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let photo = RgbImage::from_pixel(100, 100, Rgb([128, 128, 128]));
+        let mut points = Vec::new();
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                let roof = x > -4.0 && x < 6.0 && y.abs() < 5.0;
+                let (z, class) = if roof { (10.0, 6) } else { (0.0, 2) };
+                points.push(LidarPoint { position: [x, y, z], class });
+            }
+        }
+        let outline = vec![vec![[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0], [-5.0, -5.0]]];
+        let buildings = [Building { rings: outline, ..Building::default() }];
+
+        let relief = Relief::measure(&points, &photo, &buildings, &area);
+
+        assert!(relief.surface.at(5.75, 0.25) < 0.1);
+        assert!((relief.surface.at(-4.75, 0.25) - 10.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_river_lies_flat_at_its_level_but_the_bridge_over_it_stays() {
+        let area = Area::around(0.0, 0.0, 10.0);
+        let photo = RgbImage::from_pixel(100, 100, Rgb([128, 128, 128]));
+        let mut points = Vec::new();
+        for i in 0..80 {
+            for j in 0..80 {
+                let x = -10.0 + (i as f64 + 0.5) * 0.25;
+                let y = -10.0 + (j as f64 + 0.5) * 0.25;
+                let ripple = 0.2 * (x * 3.1 + y * 1.7).sin();
+                if x.abs() < 5.0 {
+                    points.push(LidarPoint { position: [x, y, 0.3 + ripple], class: 9 });
+                } else {
+                    points.push(LidarPoint { position: [x, y, 5.0], class: 2 });
+                }
+                if x.abs() < 6.0 && y.abs() < 1.0 {
+                    points.push(LidarPoint { position: [x, y, 6.0], class: 17 });
+                }
+            }
+        }
+        let river = vec![vec![vec![[-5.0, -10.0], [5.0, -10.0], [5.0, 10.0], [-5.0, 10.0], [-5.0, -10.0]]]];
+
+        let mut relief = Relief::measure(&points, &photo, &[], &area);
+        relief.lay_water(&river);
+
+        let level = relief.surface.at(3.25, 4.25);
+        assert!(level < 0.5);
+        assert_eq!(relief.surface.at(-2.75, -6.25), level);
+        assert_eq!(relief.water.at(-2.75, -6.25), level);
+        assert!((relief.surface.at(0.25, 0.25) - 6.0).abs() < 0.01);
     }
 
     #[test]

@@ -59,7 +59,7 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
             positions: &mesh.ground_positions,
             triangles: &mesh.ground_triangles,
             uvs: Some(&mesh.ground_uvs),
-            colors: None,
+            colors: Some(&mesh.ground_colors),
             material: 0,
         },
         Surface {
@@ -184,12 +184,13 @@ mod tests {
         let mesh = Mesh {
             ground_positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
             ground_uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            ground_colors: vec![[1.0, 1.0, 1.0]; 3],
             ground_triangles: vec![[0, 1, 2]],
             painted_positions: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 3.0], [0.0, 1.0, 3.0]],
             painted_colors: vec![[0.2, 0.5, 0.2]; 3],
             painted_triangles: vec![[0, 1, 2]],
             facades: vec![FacadeSurface {
-                look: Look { openings: Openings::Windows, material: Material::Brick },
+                look: Look::plain(Openings::Windows, Material::Brick),
                 positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 3.0]],
                 uvs: vec![[0.0, 0.0], [0.3, 0.0], [0.3, -1.0]],
                 colors: vec![[0.8, 0.5, 0.4]; 3],

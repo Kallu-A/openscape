@@ -1,5 +1,6 @@
 use crate::facades::{Look, Openings, Style};
 use crate::geoplateforme::Building;
+use crate::grid::Grid;
 use crate::outlines::Outlines;
 use crate::relief::{Relief, median};
 use crate::scene::{Area, photo_color, sunlight};
@@ -10,6 +11,7 @@ use std::f64::consts::PI;
 pub struct Mesh {
     pub ground_positions: Vec<[f32; 3]>,
     pub ground_uvs: Vec<[f32; 2]>,
+    pub ground_colors: Vec<[f32; 3]>,
     pub ground_triangles: Vec<[u32; 3]>,
     pub painted_positions: Vec<[f32; 3]>,
     pub painted_colors: Vec<[f32; 3]>,
@@ -65,9 +67,19 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
         })
         .collect();
 
+    let ground_colors = corners
+        .iter()
+        .map(|&[x, y, z]| {
+            let light = openness(surface, x, y, z);
+            let tint = if relief.water.at(x, y).is_nan() { [1.0, 1.0, 1.0] } else { [0.82, 0.92, 1.0] };
+            tint.map(|channel| (channel * light) as f32)
+        })
+        .collect();
+
     let mut mesh = Mesh {
         ground_positions,
         ground_uvs,
+        ground_colors,
         ground_triangles: Vec::new(),
         painted_positions: Vec::new(),
         painted_colors: Vec::new(),
@@ -114,15 +126,15 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
                     }
                     _ => ([0.0, 0.0], facing.map_or([1.0, 0.0], |[east, north]| [-north, east]), facing),
                 };
-                let color = relief.facade_at(x, y).map(|channel| channel * sunlight(facing));
+                let color = relief.facade_at(x, y).map(|channel| channel * sunlight(facing) * style.tint);
 
                 let quad_corners = quad.map(|index| placed[index]);
                 let foot = quad_corners.iter().map(|corner| corner[2]).fold(f64::INFINITY, f64::min);
                 let street_facade =
                     foot - relief.ground.at(middle[0], middle[1]) < 2.0 && heights[highest] - foot >= 4.0;
-                let look = if street_facade { style.look } else { Look { openings: Openings::Blind, ..style.look } };
+                let look = if street_facade { style.look } else { style.look.with_openings(Openings::Blind) };
                 let (street_level, upper_floors) = if style.shops && street_facade {
-                    let shopfront = Look { openings: Openings::Shopfront, ..style.look };
+                    let shopfront = style.look.with_openings(Openings::Shopfront);
                     let (below, above) = split_at_height(&quad_corners, base + style.floor_height);
                     (Some((shopfront, below)), above)
                 } else {
@@ -139,7 +151,7 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
                         let occlusion = 0.7 + 0.3 * (above / 8.0).clamp(0.0, 1.0);
                         facade.positions.push(local([px, py, pz], origin));
                         facade.uvs.push([
-                            (((px - start[0]) * along[0] + (py - start[1]) * along[1]) / 3.0) as f32,
+                            (((px - start[0]) * along[0] + (py - start[1]) * along[1]) / style.bay_width) as f32,
                             (-above / style.floor_height) as f32,
                         ]);
                         facade.colors.push(color.map(|channel| (channel * occlusion / 255.0).clamp(0.0, 1.0) as f32));
@@ -194,6 +206,21 @@ fn local([x, y, z]: [f64; 3], origin: [f64; 3]) -> [f32; 3] {
 fn paint(mesh: &mut Mesh, position: [f32; 3], color: [f64; 3]) {
     mesh.painted_positions.push(position);
     mesh.painted_colors.push(color.map(|channel| (channel / 255.0).clamp(0.0, 1.0) as f32));
+}
+
+fn openness(surface: &Grid, x: f64, y: f64, z: f64) -> f64 {
+    let blocked: f64 = (0..8)
+        .map(|direction| {
+            let angle = direction as f64 * PI / 4.0;
+            let steepest = [1.0, 2.0, 4.0, 8.0]
+                .iter()
+                .map(|&distance| (surface.at(x + angle.cos() * distance, y + angle.sin() * distance) - z) / distance)
+                .filter(|slope| !slope.is_nan())
+                .fold(0.0, f64::max);
+            steepest.atan() / (PI / 2.0)
+        })
+        .sum();
+    (1.0 - 0.6 * blocked / 8.0).clamp(0.5, 1.0)
 }
 
 fn split_at_height(polygon: &[[f64; 3]], level: f64) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
@@ -348,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn a_building_edge_becomes_a_facade_wall_while_roofs_and_ground_keep_the_photo() {
+    fn a_building_edge_becomes_a_facade_wall_and_darkens_the_street_at_its_foot() {
         let area = Area::around(0.0, 0.0, 10.0);
         let photo = RgbImage::from_pixel(100, 100, Rgb([255, 0, 0]));
         let mut points = Vec::new();
@@ -366,6 +393,15 @@ mod tests {
         assert!(!walls(&mesh).is_empty());
         assert!(walls(&mesh).iter().all(|position| position[0].abs() < 1.0));
         assert!(mesh.ground_triangles.len() > 5 * walls(&mesh).len());
+        let light_at = |x: f32| {
+            mesh.ground_positions
+                .iter()
+                .zip(&mesh.ground_colors)
+                .find(|(position, _)| (position[0] - x).abs() < 0.01 && (position[1] - 0.25).abs() < 0.01)
+                .map(|(_, color)| color[0])
+                .unwrap()
+        };
+        assert!(light_at(0.75) < light_at(8.75) - 0.1);
     }
 
     #[test]

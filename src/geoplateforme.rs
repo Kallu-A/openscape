@@ -96,19 +96,7 @@ pub fn buildings(area: &Area) -> Result<Vec<Building>, Box<dyn Error>> {
         .map(|feature| {
             let properties = &feature["properties"];
             Building {
-                rings: feature["geometry"]["coordinates"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_array)
-                    .flatten()
-                    .filter_map(Value::as_array)
-                    .map(|ring| {
-                        ring.iter()
-                            .filter_map(|point| Some([point[0].as_f64()?, point[1].as_f64()?]))
-                            .collect::<Vec<[f64; 2]>>()
-                    })
-                    .collect(),
+                rings: rings(&feature["geometry"]),
                 nature: properties["nature"].as_str().unwrap_or_default().to_string(),
                 usage: properties["usage_1"].as_str().unwrap_or_default().to_string(),
                 light: properties["construction_legere"].as_bool().unwrap_or(false),
@@ -121,6 +109,53 @@ pub fn buildings(area: &Area) -> Result<Vec<Building>, Box<dyn Error>> {
             }
         })
         .collect())
+}
+
+pub fn water(area: &Area) -> Result<Vec<Vec<Vec<[f64; 2]>>>, Box<dyn Error>> {
+    let bbox = format!(
+        "{},{},{},{},urn:ogc:def:crs:EPSG::2154",
+        area.min_x, area.min_y, area.max_x, area.max_y
+    );
+    let mut response = call(|| {
+        ureq::get("https://data.geopf.fr/wfs/ows")
+            .query("SERVICE", "WFS")
+            .query("VERSION", "2.0.0")
+            .query("REQUEST", "GetFeature")
+            .query("TYPENAMES", "BDTOPO_V3:surface_hydrographique")
+            .query("OUTPUTFORMAT", "application/json")
+            .query("SRSNAME", "EPSG:2154")
+            .query("BBOX", &bbox)
+            .query("PROPERTYNAME", "geometrie,position_par_rapport_au_sol")
+            .query("COUNT", "1000")
+            .call()
+    })?;
+    let text = response.body_mut().with_config().limit(u64::MAX).read_to_string()?;
+    let body: Value = serde_json::from_str(&text)?;
+    let features = body["features"].as_array().ok_or("unexpected answer from the BD TOPO water index")?;
+    Ok(features
+        .iter()
+        .filter(|feature| feature["properties"]["position_par_rapport_au_sol"].as_str() == Some("0"))
+        .map(|feature| rings(&feature["geometry"]))
+        .collect())
+}
+
+fn rings(geometry: &Value) -> Vec<Vec<[f64; 2]>> {
+    let polygons: Vec<&Value> = if geometry["type"] == "Polygon" {
+        vec![&geometry["coordinates"]]
+    } else {
+        geometry["coordinates"].as_array().into_iter().flatten().collect()
+    };
+    polygons
+        .into_iter()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(Value::as_array)
+        .map(|ring| {
+            ring.iter()
+                .filter_map(|point| Some([point[0].as_f64()?, point[1].as_f64()?]))
+                .collect::<Vec<[f64; 2]>>()
+        })
+        .collect()
 }
 
 pub fn aerial_photo(area: &Area) -> Result<RgbImage, Box<dyn Error>> {

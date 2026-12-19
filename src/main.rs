@@ -68,7 +68,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         Vec::new()
     });
     println!("{} building outlines", buildings.len());
-    let relief = Relief::measure(&points, &photo, &buildings, &area);
+    let water = geoplateforme::water(&area).unwrap_or_else(|error| {
+        println!("no water outlines: {error}");
+        Vec::new()
+    });
+    println!("{} water surfaces", water.len());
+    let mut relief = Relief::measure(&points, &photo, &buildings, &area);
+    relief.lay_water(&water);
     println!(
         "roofs lean {:.2} m east and {:.2} m north per meter of height on the photo",
         relief.lean[0], relief.lean[1]
