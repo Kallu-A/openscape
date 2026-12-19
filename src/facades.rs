@@ -34,7 +34,7 @@ impl Style {
     pub fn of(building: Option<&Building>) -> Self {
         let Some(building) = building else {
             return Style {
-                look: Look { openings: Openings::Blind, material: Material::Render },
+                look: Look { openings: Openings::Windows, material: Material::Render },
                 floor_height: 3.0,
                 shops: false,
             };
@@ -51,7 +51,7 @@ impl Style {
             Openings::Blind
         } else if works {
             Openings::HighBand
-        } else if building.floors.is_some() || building.height.unwrap_or(0.0) > 6.0 {
+        } else if building.floors.is_some() || building.height.is_none_or(|height| height > 6.0) {
             Openings::Windows
         } else {
             Openings::Blind
@@ -168,6 +168,12 @@ mod tests {
         assert_eq!(flats.floor_height, 3.2);
         assert_eq!(Style::of(Some(&church)).look, Look { openings: Openings::Blind, material: Material::Stone });
         assert_eq!(Style::of(Some(&shed)).look.openings, Openings::Blind);
+    }
+
+    #[test]
+    fn a_building_bd_topo_says_nothing_about_gets_windows_rather_than_a_blind_wall() {
+        assert_eq!(Style::of(Some(&Building::default())).look.openings, Openings::Windows);
+        assert_eq!(Style::of(None).look.openings, Openings::Windows);
     }
 
     #[test]

@@ -104,20 +104,24 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
                     .map(|index| bases[index])
                     .filter(|base| base.is_finite())
                     .unwrap_or_else(|| relief.ground.at(middle[0], middle[1]));
-                let color = relief.facade_at(x, y).map(|channel| channel * sunlight(facing));
-                let (start, along) = match outlines.edge_near([middle[0], middle[1]]) {
+                let (start, along, facing) = match outlines.edge_near([middle[0], middle[1]]) {
                     Some([a, b]) if (b[0] - a[0]).hypot(b[1] - a[1]) > 0.0 => {
                         let length = (b[0] - a[0]).hypot(b[1] - a[1]);
-                        (a, [(b[0] - a[0]) / length, (b[1] - a[1]) / length])
+                        let along = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+                        let away_from_roof = (middle[0] - x) * along[1] - (middle[1] - y) * along[0];
+                        let side = if away_from_roof < 0.0 { -1.0 } else { 1.0 };
+                        (a, along, Some([side * along[1], -side * along[0]]))
                     }
-                    _ => ([0.0, 0.0], facing.map_or([1.0, 0.0], |[east, north]| [-north, east])),
+                    _ => ([0.0, 0.0], facing.map_or([1.0, 0.0], |[east, north]| [-north, east]), facing),
                 };
+                let color = relief.facade_at(x, y).map(|channel| channel * sunlight(facing));
 
                 let quad_corners = quad.map(|index| placed[index]);
                 let foot = quad_corners.iter().map(|corner| corner[2]).fold(f64::INFINITY, f64::min);
-                let reaches_street = foot - relief.ground.at(middle[0], middle[1]) < 2.0;
-                let look = if reaches_street { style.look } else { Look { openings: Openings::Blind, ..style.look } };
-                let (street_level, upper_floors) = if style.shops && reaches_street {
+                let street_facade =
+                    foot - relief.ground.at(middle[0], middle[1]) < 2.0 && heights[highest] - foot >= 4.0;
+                let look = if street_facade { style.look } else { Look { openings: Openings::Blind, ..style.look } };
+                let (street_level, upper_floors) = if style.shops && street_facade {
                     let shopfront = Look { openings: Openings::Shopfront, ..style.look };
                     let (below, above) = split_at_height(&quad_corners, base + style.floor_height);
                     (Some((shopfront, below)), above)

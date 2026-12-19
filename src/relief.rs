@@ -47,6 +47,7 @@ impl Relief {
         top.fill_holes(lowest);
         surface.fill_holes(lowest);
         let building_cells = building_grid(buildings, area);
+        clear_poles(&mut surface, &building_cells, area);
         roofs::flatten(&mut surface, &building_cells, buildings.len());
         let lean = estimate_lean(&top, &ground, photo, area);
         let mut relief = Self {
@@ -175,6 +176,29 @@ fn building_grid(buildings: &[Building], area: &Area) -> Grid {
     grid
 }
 
+fn clear_poles(surface: &mut Grid, buildings: &Grid, area: &Area) {
+    let step = surface.cell_size();
+    let around = |grid: &Grid, x: f64, y: f64, pick: fn(f64, f64) -> f64| {
+        (-1..=1)
+            .flat_map(|i| (-1..=1).map(move |j| (i as f64 * step, j as f64 * step)))
+            .map(|(dx, dy)| grid.at(x + dx, y + dy))
+            .fold(f64::NAN, pick)
+    };
+    let cells: Vec<(f64, f64)> = surface.cell_centers().collect();
+    let mut eroded = Grid::new(area, step);
+    for &(x, y) in &cells {
+        eroded.set(x, y, around(surface, x, y, f64::min));
+    }
+    for &(x, y) in &cells {
+        if buildings.at(x, y).is_nan() {
+            let opened = around(&eroded, x, y, f64::max);
+            if opened < surface.at(x, y) {
+                surface.set(x, y, opened);
+            }
+        }
+    }
+}
+
 fn encloses(rings: &[Vec<[f64; 2]>], x: f64, y: f64) -> bool {
     let mut inside = false;
     for ring in rings {
@@ -269,6 +293,28 @@ mod tests {
         assert_eq!(grid.at(7.0, 7.0), 0.0);
         assert!(grid.at(0.0, 0.0).is_nan());
         assert!(grid.at(15.0, 0.0).is_nan());
+    }
+
+    #[test]
+    fn a_lamp_post_vanishes_from_the_surface_while_a_kiosk_stays() {
+        let area = Area::around(0.0, 0.0, 10.0);
+        let photo = RgbImage::from_pixel(100, 100, Rgb([128, 128, 128]));
+        let mut points = Vec::new();
+        for i in 0..80 {
+            for j in 0..80 {
+                let x = -10.0 + (i as f64 + 0.5) * 0.25;
+                let y = -10.0 + (j as f64 + 0.5) * 0.25;
+                let kiosk = (x - 4.0).abs() < 1.5 && (y - 4.0).abs() < 1.5;
+                let (z, class) = if kiosk { (3.0, 6) } else { (0.0, 2) };
+                points.push(LidarPoint { position: [x, y, z], class });
+            }
+        }
+        points.push(LidarPoint { position: [-4.1, -4.1, 8.0], class: 1 });
+
+        let relief = Relief::measure(&points, &photo, &[], &area);
+
+        assert!(relief.surface.at(-4.1, -4.1) < 0.1);
+        assert!((relief.surface.at(4.0, 4.0) - 3.0).abs() < 0.01);
     }
 
     #[test]
