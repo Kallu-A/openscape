@@ -16,15 +16,17 @@ The scene comes from the airborne laser scan of France ([LiDAR HD](https://geose
 2. The LiDAR HD tile index (WFS `IGNF_LIDAR-HD_METADONNEE:metadata`) gives the 1 km tile(s) under the square.
 3. Tiles are Cloud Optimized Point Clouds (COPC): only the parts of the file inside the square are downloaded, with HTTP range requests, a few MB instead of the whole 250 MB tile.
 4. The aerial photo of the same square comes from the Géoplateforme WMS.
-5. Each point takes the color of the pixel right above it. Noise and artefact points are dropped.
-6. The scene is centered on the address, lowest point at zero, Z up, in meters, and written as a binary PLY.
+5. The aerial photo is not taken straight down everywhere: building tops lean a little away from where the plane was. The lean is measured by sliding the roof edges found in the LiDAR over the edges seen on the photo, and kept where they match best.
+6. Each point the photo sees, the highest one at its place once the lean is applied, takes the color of its pixel. Points the photo cannot see, walls and ground under trees, get a color from their LiDAR class (facade, ground, vegetation), shaded by the way the wall faces the sun. Noise and artefact points are dropped.
+7. The scene is centered on the address, lowest point at zero, Z up, in meters, and written as a binary PLY that states it has no face, so viewers draw points and do not join them.
 
 No API key, no account. Everything after the download runs on your machine.
 
 ## Open the result
 
 - [Blender](https://www.blender.org/) 4 or later: File > Import > Stanford PLY, then show the points with a Geometry Nodes "Mesh to Points" and the `Col` attribute as color.
-- [CloudCompare](https://www.cloudcompare.org/) or [MeshLab](https://www.meshlab.net/): open the file directly.
+- [CloudCompare](https://www.cloudcompare.org/) or [MeshLab](https://www.meshlab.net/): open the file directly. Every point carries a normal, so the lighting shows the shapes; turn lighting off to see the plain photo colors.
+- Viewers made for meshes only may join the points into triangles: use one of the above.
 
 ## Requirements
 
@@ -38,19 +40,21 @@ No API key, no account. Everything after the download runs on your machine.
 src/main.rs           command line
 src/geoplateforme.rs  IGN services: geocoder, LiDAR tile index, aerial photo
 src/range_reader.rs   reads a remote file piece by piece with HTTP range requests
-src/scene.rs          LiDAR points inside the square, colored with the photo
+src/scene.rs          LiDAR points inside the square, colored with the photo or by class
+src/grid.rs           height grids: highest point, ground level
+src/relief.rs         measures how much roofs lean on the aerial photo
 src/ply.rs            PLY export
 ```
 
 ## Limits
 
-- The aerial photo is not a true orthophoto: building tops lean a little, and walls get the color of the roof or of the street next to them.
-- Large squares get heavy fast: about 2 million points for `--radius 100` in a city center, 18 million for `--radius 300`.
+- Walls get a plain facade color, not their real one: no open photo shows them. Street-level photos ([Panoramax](https://panoramax.fr)) could, one day.
+- The roof lean is measured once for the whole square. Where the aerial photo is stitched from two flights, part of the roofs keep a small offset.
+- Large squares get heavy fast: about 1.4 million points for `--radius 100` in a city center, 12 million for `--radius 300`.
 
 ## Ideas
 
 - A mesh, and GLB export for the web.
-- Color walls from the class of their points.
 - Elevation model (MNT) for places LiDAR HD does not cover yet.
 
 ## License

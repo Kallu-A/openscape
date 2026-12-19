@@ -1,0 +1,126 @@
+use crate::scene::Area;
+
+pub struct Grid {
+    min_x: f64,
+    min_y: f64,
+    cell: f64,
+    columns: usize,
+    rows: usize,
+    values: Vec<f64>,
+}
+
+impl Grid {
+    pub fn new(area: &Area, cell: f64) -> Self {
+        let columns = ((area.max_x - area.min_x) / cell).ceil() as usize + 1;
+        let rows = ((area.max_y - area.min_y) / cell).ceil() as usize + 1;
+        Self {
+            min_x: area.min_x,
+            min_y: area.min_y,
+            cell,
+            columns,
+            rows,
+            values: vec![f64::NAN; columns * rows],
+        }
+    }
+
+    fn index(&self, x: f64, y: f64) -> Option<usize> {
+        let column = ((x - self.min_x) / self.cell).floor();
+        let row = ((y - self.min_y) / self.cell).floor();
+        if column < 0.0 || row < 0.0 || column >= self.columns as f64 || row >= self.rows as f64 {
+            return None;
+        }
+        Some(row as usize * self.columns + column as usize)
+    }
+
+    pub fn at(&self, x: f64, y: f64) -> f64 {
+        self.index(x, y).map_or(f64::NAN, |index| self.values[index])
+    }
+
+    pub fn raise(&mut self, x: f64, y: f64, z: f64) {
+        if let Some(index) = self.index(x, y) {
+            if self.values[index].is_nan() || self.values[index] < z {
+                self.values[index] = z;
+            }
+        }
+    }
+
+    pub fn lower(&mut self, x: f64, y: f64, z: f64) {
+        if let Some(index) = self.index(x, y) {
+            if self.values[index].is_nan() || self.values[index] > z {
+                self.values[index] = z;
+            }
+        }
+    }
+
+    pub fn cell_centers(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
+        (0..self.rows).flat_map(move |row| {
+            (0..self.columns).map(move |column| {
+                (
+                    self.min_x + (column as f64 + 0.5) * self.cell,
+                    self.min_y + (row as f64 + 0.5) * self.cell,
+                )
+            })
+        })
+    }
+
+    pub fn cell_size(&self) -> f64 {
+        self.cell
+    }
+
+    pub fn fill_holes(&mut self, fallback: f64) {
+        if self.values.iter().all(|value| value.is_nan()) {
+            self.values.fill(fallback);
+            return;
+        }
+        while self.values.iter().any(|value| value.is_nan()) {
+            let previous = self.values.clone();
+            for row in 0..self.rows {
+                for column in 0..self.columns {
+                    if !previous[row * self.columns + column].is_nan() {
+                        continue;
+                    }
+                    let mut sum = 0.0;
+                    let mut count = 0;
+                    for neighbor_row in row.saturating_sub(1)..(row + 2).min(self.rows) {
+                        for neighbor_column in column.saturating_sub(1)..(column + 2).min(self.columns) {
+                            let value = previous[neighbor_row * self.columns + neighbor_column];
+                            if !value.is_nan() {
+                                sum += value;
+                                count += 1;
+                            }
+                        }
+                    }
+                    if count > 0 {
+                        self.values[row * self.columns + column] = sum / count as f64;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_cell_takes_the_height_of_its_filled_neighbors() {
+        let mut grid = Grid::new(&Area::around(0.0, 0.0, 1.5), 1.0);
+        grid.raise(-1.0, 0.5, 10.0);
+        grid.raise(1.0, 0.5, 20.0);
+
+        grid.fill_holes(0.0);
+
+        assert_eq!(grid.at(0.0, 0.5), 15.0);
+    }
+
+    #[test]
+    fn a_cell_keeps_its_highest_point() {
+        let mut grid = Grid::new(&Area::around(0.0, 0.0, 1.0), 1.0);
+        grid.raise(0.2, 0.2, 3.0);
+        grid.raise(0.4, 0.4, 7.0);
+        grid.raise(0.6, 0.6, 5.0);
+
+        assert_eq!(grid.at(0.5, 0.5), 7.0);
+    }
+}

@@ -1,4 +1,6 @@
+use crate::grid::Grid;
 use crate::range_reader::RangeReader;
+use crate::relief;
 use copc_rs::{Bounds, BoundsSelection, CopcReader, LodSelection, Vector};
 use image::RgbImage;
 use std::error::Error;
@@ -28,6 +30,7 @@ pub struct LidarPoint {
 
 pub struct ColoredPoint {
     pub position: [f32; 3],
+    pub normal: [f32; 3],
     pub color: [u8; 3],
 }
 
@@ -51,23 +54,96 @@ pub fn read_points(url: &str, area: &Area) -> Result<Vec<LidarPoint>, Box<dyn Er
 }
 
 pub fn colorize(points: &[LidarPoint], photo: &RgbImage, area: &Area) -> Vec<ColoredPoint> {
-    let center_x = (area.min_x + area.max_x) / 2.0;
-    let center_y = (area.min_y + area.max_y) / 2.0;
-    let ground = points.iter().map(|point| point.position[2]).fold(f64::INFINITY, f64::min);
-    let column_scale = photo.width() as f64 / (area.max_x - area.min_x);
-    let row_scale = photo.height() as f64 / (area.max_y - area.min_y);
-    points
+    let lowest = points.iter().map(|point| point.position[2]).fold(f64::INFINITY, f64::min);
+    let mut ground = Grid::new(area, 10.0);
+    let mut top = Grid::new(area, 0.5);
+    for point in points {
+        let [x, y, z] = point.position;
+        if point.class == 2 {
+            ground.lower(x, y, z);
+        }
+        top.raise(x, y, z);
+    }
+    ground.fill_holes(lowest);
+    top.fill_holes(lowest);
+
+    let lean = relief::estimate_lean(&top, &ground, photo, area);
+    println!(
+        "roofs lean {:.2} m east and {:.2} m north per meter of height on the photo",
+        lean[0], lean[1]
+    );
+    let on_photo: Vec<[f64; 2]> = points
         .iter()
         .map(|point| {
             let [x, y, z] = point.position;
-            let column = (((x - area.min_x) * column_scale) as u32).min(photo.width() - 1);
-            let row = (((area.max_y - y) * row_scale) as u32).min(photo.height() - 1);
+            let height = z - ground.at(x, y);
+            [x + lean[0] * height, y + lean[1] * height]
+        })
+        .collect();
+    let mut seen_from_above = Grid::new(area, 0.5);
+    for (point, &[x, y]) in points.iter().zip(&on_photo) {
+        seen_from_above.raise(x, y, point.position[2]);
+    }
+
+    let center_x = (area.min_x + area.max_x) / 2.0;
+    let center_y = (area.min_y + area.max_y) / 2.0;
+    points
+        .iter()
+        .zip(&on_photo)
+        .map(|(point, &[photo_x, photo_y])| {
+            let [x, y, z] = point.position;
+            let hidden = z < seen_from_above.at(photo_x, photo_y) - 0.5;
+            let (color, normal) = if hidden {
+                let facing = outward(&top, x, y);
+                let light = facing.map_or(0.75, |[east, north]| 0.6 + 0.4 * (-(east + north) * 0.71).max(0.0));
+                let color = hidden_color(point.class).map(|channel| (channel * light).round() as u8);
+                (color, facing.map_or([0.0, 0.0, 1.0], |[east, north]| [east as f32, north as f32, 0.0]))
+            } else {
+                (photo_color(photo, area, photo_x, photo_y), surface_normal(&top, x, y))
+            };
             ColoredPoint {
-                position: [(x - center_x) as f32, (y - center_y) as f32, (z - ground) as f32],
-                color: photo.get_pixel(column, row).0,
+                position: [(x - center_x) as f32, (y - center_y) as f32, (z - lowest) as f32],
+                normal,
+                color,
             }
         })
         .collect()
+}
+
+fn photo_color(photo: &RgbImage, area: &Area, x: f64, y: f64) -> [u8; 3] {
+    let last_column = (photo.width() - 1) as f64;
+    let last_row = (photo.height() - 1) as f64;
+    let column = ((x - area.min_x) / (area.max_x - area.min_x) * photo.width() as f64).clamp(0.0, last_column);
+    let row = ((area.max_y - y) / (area.max_y - area.min_y) * photo.height() as f64).clamp(0.0, last_row);
+    photo.get_pixel(column as u32, row as u32).0
+}
+
+fn hidden_color(class: u8) -> [f64; 3] {
+    match class {
+        3..=5 => [70.0, 95.0, 55.0],
+        2 | 9 | 17 => [125.0, 122.0, 115.0],
+        _ => [200.0, 188.0, 168.0],
+    }
+}
+
+fn outward(top: &Grid, x: f64, y: f64) -> Option<[f64; 2]> {
+    let step = top.cell_size();
+    let east = top.at(x + step, y) - top.at(x - step, y);
+    let north = top.at(x, y + step) - top.at(x, y - step);
+    let length = east.hypot(north);
+    (length > 0.5).then(|| [-east / length, -north / length])
+}
+
+fn surface_normal(top: &Grid, x: f64, y: f64) -> [f32; 3] {
+    let step = top.cell_size();
+    let slope_east = (top.at(x + step, y) - top.at(x - step, y)) / (2.0 * step);
+    let slope_north = (top.at(x, y + step) - top.at(x, y - step)) / (2.0 * step);
+    if slope_east.hypot(slope_north) < 2.0 {
+        let length = (slope_east * slope_east + slope_north * slope_north + 1.0).sqrt();
+        [(-slope_east / length) as f32, (-slope_north / length) as f32, (1.0 / length) as f32]
+    } else {
+        [0.0, 0.0, 1.0]
+    }
 }
 
 #[cfg(test)]
@@ -99,5 +175,26 @@ mod tests {
 
         assert_eq!(scene[0].position, [2.0, -3.0, 10.0]);
         assert_eq!(scene[1].position, [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_wall_under_the_roof_edge_gets_a_facade_color_instead_of_the_photo() {
+        let area = Area::around(0.0, 0.0, 10.0);
+        let photo = RgbImage::from_pixel(100, 100, Rgb([255, 0, 0]));
+        let mut points = Vec::new();
+        for i in 0..80 {
+            for j in 0..80 {
+                let x = -10.0 + (i as f64 + 0.5) * 0.25;
+                let y = -10.0 + (j as f64 + 0.5) * 0.25;
+                let (z, class) = if x < 0.0 { (10.0, 6) } else { (0.0, 2) };
+                points.push(LidarPoint { position: [x, y, z], class });
+            }
+        }
+        points.push(LidarPoint { position: [-0.1, 0.1, 4.0], class: 6 });
+
+        let scene = colorize(&points, &photo, &area);
+
+        assert_eq!(scene[0].color, [255, 0, 0]);
+        assert_ne!(scene[points.len() - 1].color, [255, 0, 0]);
     }
 }

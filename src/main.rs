@@ -1,6 +1,8 @@
 mod geoplateforme;
+mod grid;
 mod ply;
 mod range_reader;
+mod relief;
 mod scene;
 
 use clap::Parser;

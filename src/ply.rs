@@ -19,15 +19,20 @@ fn write_to(out: &mut impl Write, points: &[ColoredPoint]) -> io::Result<()> {
          property float x\n\
          property float y\n\
          property float z\n\
+         property float nx\n\
+         property float ny\n\
+         property float nz\n\
          property uchar red\n\
          property uchar green\n\
          property uchar blue\n\
+         element face 0\n\
+         property list uchar int vertex_indices\n\
          end_header\n",
         points.len()
     )?;
     for point in points {
-        for coordinate in point.position {
-            out.write_all(&coordinate.to_le_bytes())?;
+        for value in point.position.iter().chain(&point.normal) {
+            out.write_all(&value.to_le_bytes())?;
         }
         out.write_all(&point.color)?;
     }
@@ -39,10 +44,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_file_announces_every_point_then_holds_fifteen_bytes_for_each() {
+    fn the_file_announces_every_point_then_holds_its_position_normal_and_color() {
         let points = [
-            ColoredPoint { position: [0.0, 1.0, 2.0], color: [10, 20, 30] },
-            ColoredPoint { position: [3.0, 4.0, 5.0], color: [40, 50, 60] },
+            ColoredPoint { position: [0.0, 1.0, 2.0], normal: [0.0, 0.0, 1.0], color: [10, 20, 30] },
+            ColoredPoint { position: [3.0, 4.0, 5.0], normal: [1.0, 0.0, 0.0], color: [40, 50, 60] },
         ];
         let mut bytes = Vec::new();
 
@@ -51,6 +56,15 @@ mod tests {
         let header_end = bytes.windows(11).position(|window| window == b"end_header\n").unwrap() + 11;
         let header = String::from_utf8_lossy(&bytes[..header_end]);
         assert!(header.contains("element vertex 2\n"));
-        assert_eq!(bytes.len() - header_end, 2 * 15);
+        assert_eq!(bytes.len() - header_end, 2 * 27);
+    }
+
+    #[test]
+    fn the_file_states_it_has_no_face_so_viewers_do_not_join_the_points() {
+        let mut bytes = Vec::new();
+
+        write_to(&mut bytes, &[]).unwrap();
+
+        assert!(String::from_utf8_lossy(&bytes).contains("element face 0\n"));
     }
 }
