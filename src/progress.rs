@@ -11,9 +11,20 @@ fn bars() -> &'static MultiProgress {
     BARS.get_or_init(MultiProgress::new)
 }
 
-fn tiles() -> &'static Mutex<Option<ProgressBar>> {
-    static TILES: Mutex<Option<ProgressBar>> = Mutex::new(None);
+struct Tiles {
+    done: u64,
+    count: u64,
+    started: Instant,
+}
+
+fn tiles() -> &'static Mutex<Option<Tiles>> {
+    static TILES: Mutex<Option<Tiles>> = Mutex::new(None);
     &TILES
+}
+
+fn overall() -> &'static Mutex<Option<ProgressBar>> {
+    static OVERALL: Mutex<Option<ProgressBar>> = Mutex::new(None);
+    &OVERALL
 }
 
 fn say(line: String) {
@@ -42,64 +53,116 @@ pub fn warn(text: &str) {
     }
 }
 
-pub fn step<T>(label: &str, work: impl FnOnce() -> crate::Result<T>) -> crate::Result<T> {
-    let spinner = bars().add(ProgressBar::new_spinner());
-    spinner.set_style(
-        ProgressStyle::with_template("  {spinner:.cyan} {msg} {elapsed:.dim}")
-            .expect("a valid template")
-            .tick_chars(TICKS),
-    );
-    spinner.set_message(label.to_string());
-    spinner.enable_steady_tick(Duration::from_millis(120));
-    let started = Instant::now();
-    let done = work();
-    spinner.finish_and_clear();
-    bars().remove(&spinner);
-    let within_tile = tiles().lock().is_ok_and(|tiles| tiles.is_some());
-    let took = style(duration(started.elapsed())).dim();
-    match &done {
-        Ok(_) if within_tile => {}
-        Ok(_) => say(format!("  {} {label} {took}", style("ok").green().bold())),
-        Err(error) => say(format!("  {} {label}: {error}", style("failed").red().bold())),
+pub fn fail(error: &str) {
+    finish_plan();
+    say(format!("\n{} {error}", style("error:").red().bold()));
+    let lowered = error.to_lowercase();
+    let unreachable = [
+        "lookup address",
+        "name resolution",
+        "connection refused",
+        "connection reset",
+        "timed out",
+        "network is unreachable",
+    ]
+    .iter()
+    .any(|sign| lowered.contains(sign));
+    if unreachable {
+        say(format!(
+            "  {} the open data services could not be reached: check the internet connection, \
+             or a VPN or proxy in the way, then run again; what was already downloaded is kept",
+            style("hint:").yellow().bold()
+        ));
     }
-    done
 }
 
-pub fn start_tiles(count: u64) {
-    let bar = bars().add(ProgressBar::new(count));
+pub fn plan(total: u64) {
+    let bar = bars().add(ProgressBar::new(total.max(1)));
     bar.set_style(
         ProgressStyle::with_template(
-            "  {spinner:.cyan} tiles [{bar:32.cyan/blue}] {pos}/{len}  {elapsed} so far, about {eta} left",
+            "  {spinner:.cyan} [{bar:30.cyan/blue}] {percent:>3}%  {msg}  {elapsed} so far, about {eta} left",
         )
         .expect("a valid template")
         .tick_chars(TICKS)
         .progress_chars("=> "),
     );
     bar.enable_steady_tick(Duration::from_millis(120));
+    if let Ok(mut overall) = overall().lock()
+        && let Some(previous) = overall.replace(bar)
+    {
+        previous.finish_and_clear();
+        bars().remove(&previous);
+    }
+}
+
+pub fn finish_plan() {
+    if let Some(bar) = overall().lock().ok().and_then(|mut overall| overall.take()) {
+        bar.finish_and_clear();
+        bars().remove(&bar);
+    }
+}
+
+pub fn step<T>(
+    label: &str,
+    share: u64,
+    work: impl FnOnce() -> crate::Result<T>,
+) -> crate::Result<T> {
+    let within = tiles()
+        .lock()
+        .ok()
+        .and_then(|tiles| tiles.as_ref().map(|tiles| format!("tile {} of {}: ", tiles.done + 1, tiles.count)));
+    if let Ok(overall) = overall().lock()
+        && let Some(bar) = overall.as_ref()
+    {
+        bar.set_message(format!("{}{label}", within.clone().unwrap_or_default()));
+    }
+    let started = Instant::now();
+    let done = work();
+    if let Ok(overall) = overall().lock()
+        && let Some(bar) = overall.as_ref()
+    {
+        bar.inc(share);
+    }
+    let took = style(duration(started.elapsed())).dim();
+    match &done {
+        Ok(_) if within.is_some() => {}
+        Ok(_) => say(format!("  {} {label} {took}", style("ok").green().bold())),
+        Err(_) => say(format!(
+            "  {} {}{label}",
+            style("failed").red().bold(),
+            within.unwrap_or_default()
+        )),
+    }
+    done
+}
+
+pub fn start_tiles(count: u64) {
     if let Ok(mut tiles) = tiles().lock() {
-        *tiles = Some(bar);
+        *tiles = Some(Tiles {
+            done: 0,
+            count,
+            started: Instant::now(),
+        });
     }
 }
 
 pub fn tile_done() {
-    if let Ok(tiles) = tiles().lock()
-        && let Some(bar) = tiles.as_ref()
+    if let Ok(mut tiles) = tiles().lock()
+        && let Some(tiles) = tiles.as_mut()
     {
-        bar.inc(1);
+        tiles.done += 1;
     }
 }
 
 pub fn finish_tiles() {
-    let Some(bar) = tiles().lock().ok().and_then(|mut tiles| tiles.take()) else {
+    let Some(tiles) = tiles().lock().ok().and_then(|mut tiles| tiles.take()) else {
         return;
     };
-    let (count, took) = (bar.position(), bar.elapsed());
-    bar.finish_and_clear();
-    bars().remove(&bar);
     say(format!(
-        "  {} {count} tiles {}",
+        "  {} {} tiles {}",
         style("ok").green().bold(),
-        style(duration(took)).dim()
+        tiles.done,
+        style(duration(tiles.started.elapsed())).dim()
     ));
 }
 

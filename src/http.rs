@@ -12,7 +12,11 @@ pub fn call(
     let mut attempt = 1;
     loop {
         match request() {
-            Err(ureq::Error::StatusCode(429 | 500..=599)) if attempt < ATTEMPTS => {
+            Err(
+                ureq::Error::StatusCode(429 | 500..=599)
+                | ureq::Error::Io(_)
+                | ureq::Error::Timeout(_),
+            ) if attempt < ATTEMPTS => {
                 thread::sleep(Duration::from_secs(attempt));
                 attempt += 1;
             }

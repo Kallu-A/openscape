@@ -745,15 +745,31 @@ panel.rails.addEventListener('click', () => {
 });
 
 const TIME_ZONES = { fr: 'Europe/Paris' };
+const SHADOW_REACH = 400;
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-const sunLight = new THREE.DirectionalLight(0xffffff, 1);
+renderer.shadowMap.type = THREE.PCFShadowMap;
+const sunLight = new THREE.DirectionalLight(0xffffff, 1.2 * Math.PI);
 sunLight.castShadow = true;
-sunLight.shadow.mapSize.set(4096, 4096);
-sunLight.shadow.bias = -0.0003;
+const SHADOW_SIDE = Math.min(4096, renderer.capabilities.maxTextureSize);
+sunLight.shadow.mapSize.set(SHADOW_SIDE, SHADOW_SIDE);
+sunLight.shadow.bias = -0.0004;
+sunLight.shadow.normalBias = 0.12;
 sunLight.visible = false;
 scene.add(sunLight, sunLight.target);
-const shadowMaterial = new THREE.ShadowMaterial({ opacity: 0.42, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1 });
+const skyLight = new THREE.AmbientLight(0xb4c0e0, 0.2 * Math.PI);
+skyLight.visible = false;
+scene.add(skyLight);
+const shadowMaterial = new THREE.MeshLambertMaterial({
+  color: 0xffffff,
+  blending: THREE.MultiplyBlending,
+  premultipliedAlpha: true,
+  transparent: true,
+  depthWrite: false,
+  fog: false,
+  polygonOffset: true,
+  polygonOffsetFactor: -2,
+  polygonOffsetUnits: -8,
+});
 let sunOn = false;
 
 function castShadows(content) {
@@ -763,6 +779,8 @@ function castShadows(content) {
   });
   for (const mesh of meshes) {
     mesh.castShadow = true;
+    mesh.material.shadowSide = THREE.DoubleSide;
+    if (!mesh.geometry.attributes.normal) mesh.geometry.computeVertexNormals();
     const overlay = new THREE.Mesh(mesh.geometry, shadowMaterial);
     overlay.receiveShadow = true;
     overlay.userData.shadow = true;
@@ -827,7 +845,7 @@ function placeSun() {
   sunLight.visible = true;
   const toSun = new THREE.Vector3(Math.sin(azimuth) * Math.cos(elevation), Math.sin(elevation), -Math.cos(azimuth) * Math.cos(elevation));
   const box = detailedBox();
-  const size = box.isEmpty() ? 400 : Math.min(box.getSize(new THREE.Vector3()).length(), 900);
+  const size = box.isEmpty() ? 400 : Math.min(box.getSize(new THREE.Vector3()).length(), SHADOW_REACH);
   sunLight.target.position.copy(orbit.target);
   sunLight.position.copy(orbit.target).addScaledVector(toSun, size);
   const shadow = sunLight.shadow.camera;
@@ -849,10 +867,12 @@ panel.sun.addEventListener('click', () => {
   panel.sunRow.hidden = !sunOn;
   if (sunOn) {
     if (!panel.sunDate.value) panel.sunDate.value = new Date().toISOString().slice(0, 10);
+    skyLight.visible = true;
     castShadows(world);
     placeSun();
   } else {
     sunLight.visible = false;
+    skyLight.visible = false;
     dropShadows();
   }
 });

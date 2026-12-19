@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -43,6 +44,15 @@ const TILE_MARGIN: f64 = 50.0;
 const ONE_PIECE_MAX_RADIUS: f64 = 500.0;
 const ROUGH_PHOTO_SHRINK: u32 = 5;
 const CITY_POINTS_PER_SQUARE_METER: f64 = 35.0;
+const SHARE_ADDRESS: u64 = 1;
+const SHARE_BUILDINGS: u64 = 3;
+const SHARE_LIDAR: u64 = 30;
+const SHARE_PHOTO: u64 = 20;
+const SHARE_OVERLAYS: u64 = 4;
+const SHARE_RELIEF: u64 = 20;
+const SHARE_MESH: u64 = 15;
+const SHARE_WRITING: u64 = 8;
+const SHARE_LANDSCAPE: u64 = 6;
 
 #[derive(Parser)]
 #[command(
@@ -126,11 +136,16 @@ impl Tally {
     }
 }
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
     let args = Args::parse();
     cache::open(!args.no_cache);
-    let country = country::named(&args.country)?;
-    run(country.as_ref(), &args)
+    match country::named(&args.country).and_then(|country| run(country.as_ref(), &args)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            progress::fail(&error.to_string());
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn run(country: &dyn Country, args: &Args) -> Result<()> {
@@ -139,7 +154,22 @@ fn run(country: &dyn Country, args: &Args) -> Result<()> {
         return Err("--tile-size must be a multiple of 10 meters".into());
     }
     progress::title(&format!("openscape {}", env!("CARGO_PKG_VERSION")));
-    let place = step("finding the address", || country.locate(&args.address))?;
+    let tiles = args.tiles || args.radius > ONE_PIECE_MAX_RADIUS;
+    let side = 2.0 * args.radius;
+    let across = (side / args.tile_size).ceil().max(1.0);
+    let parts = if tiles { (across * across) as u64 } else { 1 };
+    let per_part = SHARE_BUILDINGS
+        + SHARE_LIDAR
+        + SHARE_PHOTO
+        + SHARE_OVERLAYS
+        + SHARE_RELIEF
+        + SHARE_MESH
+        + SHARE_WRITING;
+    let landscape_share = if args.no_horizon { 0 } else { SHARE_LANDSCAPE };
+    progress::plan(SHARE_ADDRESS + parts * per_part + landscape_share);
+    let place = step("finding the address", SHARE_ADDRESS, || {
+        country.locate(&args.address)
+    })?;
     progress::note(&format!(
         "{}, {} {:.0}, {:.0}",
         place.label,
@@ -161,10 +191,7 @@ fn run(country: &dyn Country, args: &Args) -> Result<()> {
     let winter = if args.winter { "-winter" } else { "" };
     let name = format!("{stem}{night}{winter}");
 
-    let tiles = args.tiles || args.radius > ONE_PIECE_MAX_RADIUS;
-    let side = 2.0 * args.radius;
     let in_tiles = if tiles {
-        let across = (side / args.tile_size).ceil().max(1.0);
         format!(", {:.0} tiles of {:.0} m", across * across, args.tile_size)
     } else {
         String::new()
@@ -188,6 +215,7 @@ fn run(country: &dyn Country, args: &Args) -> Result<()> {
         (tally, glb_output, "mesh, for the viewer and game engines".to_string())
     };
     points.finish()?;
+    progress::finish_plan();
     report(
         country,
         args,
@@ -322,12 +350,14 @@ fn write_scene(
     } = make_part(country, args, place, area, &Area::EVERYWHERE, None)?;
     points.add(&colored)?;
     if !args.no_horizon {
-        mesh.horizon = step("landscape around", || {
+        mesh.horizon = step("landscape around", SHARE_LANDSCAPE, || {
             Ok(landscape(country, args, place, area, mesh.origin))
         })?;
     }
     let photo = set_time_and_season(&mut mesh, photo, args);
-    step("writing the GLB", || Ok(glb::write(path, &mesh, &photo)?))?;
+    step("writing the GLB", SHARE_WRITING, || {
+        Ok(glb::write(path, &mesh, &photo)?)
+    })?;
     Ok(tally)
 }
 
@@ -408,7 +438,7 @@ fn write_tiles(
         let photo = set_time_and_season(&mut mesh, photo, args);
         let rough_file = format!("tile_{column}_{row}.rough.glb");
         let file = format!("tile_{column}_{row}.glb");
-        step("writing the tile", || {
+        step("writing the tile", SHARE_WRITING, || {
             glb::write(&folder.join(&rough_file), &rough, &small)?;
             Ok(glb::write(&folder.join(&file), &mesh, &photo)?)
         })?;
@@ -426,7 +456,7 @@ fn write_tiles(
     let horizon = if args.no_horizon {
         None
     } else {
-        step("landscape around", || {
+        step("landscape around", SHARE_LANDSCAPE, || {
             Ok(landscape(country, args, place, area, origin))
         })?
     };
@@ -472,26 +502,28 @@ fn make_part(
     keep: &Area,
     lowest: Option<f64>,
 ) -> Result<Part> {
-    let buildings = step("building outlines", || {
+    let buildings = step("building outlines", SHARE_BUILDINGS, || {
         Ok(or_nothing(
             country.buildings(area),
             "no building outlines, one facade color for all",
         ))
     })?;
-    let (points, stand_in) = step("LiDAR points", || read_points(country, area, &buildings))?;
-    let photo = step("aerial photo", || {
+    let (points, stand_in) = step("LiDAR points", SHARE_LIDAR, || {
+        read_points(country, area, &buildings)
+    })?;
+    let photo = step("aerial photo", SHARE_PHOTO, || {
         Ok(photo::lift_shadows(
             &country.aerial_photo(area, PHOTO_RESOLUTION)?,
         ))
     })?;
-    let (water, streets, railways) = step("water, streets and railways", || {
+    let (water, streets, railways) = step("water, streets and railways", SHARE_OVERLAYS, || {
         Ok((
             or_nothing(country.water(area), "no water outlines"),
             or_nothing(country.streets(area), "no street names"),
             or_nothing(country.railways(area), "no railways"),
         ))
     })?;
-    let relief = step("relief and roofs", || {
+    let relief = step("relief and roofs", SHARE_RELIEF, || {
         let mut relief = Relief::measure(&points, &photo, &buildings, area);
         relief.lay_water(&water);
         Ok(relief)
@@ -502,7 +534,7 @@ fn make_part(
         stand_in,
         ..Tally::default()
     };
-    let (colored, mut mesh) = step("colors and mesh", || {
+    let (colored, mut mesh) = step("colors and mesh", SHARE_MESH, || {
         let colored: Vec<ColoredPoint> = scene::colorize(&points, &photo, area, &relief, origin)
             .into_iter()
             .zip(&points)
