@@ -1,11 +1,13 @@
 use crate::grid::Grid;
-use crate::scene::{Area, LidarPoint};
+use crate::scene::{Area, LidarPoint, photo_color};
 use image::{RgbImage, imageops};
 
 pub struct Relief {
     pub ground: Grid,
     pub top: Grid,
     pub top_class: Grid,
+    pub photo_top: Grid,
+    pub facade: [f64; 3],
     pub lean: [f64; 2],
     pub lowest: f64,
 }
@@ -32,12 +34,57 @@ impl Relief {
         ground.fill_holes(lowest);
         top.fill_holes(lowest);
         let lean = estimate_lean(&top, &ground, photo, area);
-        Self { ground, top, top_class, lean, lowest }
+        let mut relief = Self {
+            ground,
+            top,
+            top_class,
+            photo_top: Grid::new(area, 0.5),
+            facade: [200.0, 188.0, 168.0],
+            lean,
+            lowest,
+        };
+        for point in points {
+            let [x, y] = relief.on_photo(point.position);
+            relief.photo_top.raise(x, y, point.position[2]);
+        }
+
+        let facade_samples: Vec<[u8; 3]> = points
+            .iter()
+            .filter(|point| {
+                let [x, y, z] = point.position;
+                point.class == 6 && z < relief.top.at(x, y) - 1.5 && relief.seen_on_photo(point.position, 0.5)
+            })
+            .map(|point| {
+                let [x, y] = relief.on_photo(point.position);
+                photo_color(photo, area, x, y)
+            })
+            .collect();
+        if facade_samples.len() >= 100 {
+            let count = facade_samples.len() as f64;
+            relief.facade = [0, 1, 2].map(|channel| {
+                facade_samples.iter().map(|sample| sample[channel] as f64).sum::<f64>() / count
+            });
+        }
+        relief
     }
 
     pub fn on_photo(&self, [x, y, z]: [f64; 3]) -> [f64; 2] {
         let height = z - self.ground.at(x, y);
         [x + self.lean[0] * height, y + self.lean[1] * height]
+    }
+
+    pub fn seen_on_photo(&self, position: [f64; 3], tolerance: f64) -> bool {
+        let [x, y] = self.on_photo(position);
+        let highest = self.photo_top.at(x, y);
+        highest.is_nan() || position[2] >= highest - tolerance
+    }
+
+    pub fn hidden_color(&self, class: u8) -> [f64; 3] {
+        match class {
+            3..=5 => [70.0, 95.0, 55.0],
+            2 | 9 | 17 => [125.0, 122.0, 115.0],
+            _ => self.facade,
+        }
     }
 }
 

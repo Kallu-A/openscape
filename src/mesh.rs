@@ -1,5 +1,5 @@
 use crate::relief::Relief;
-use crate::scene::{Area, hidden_color, sunlight};
+use crate::scene::{Area, sunlight};
 
 pub struct Mesh {
     pub ground_positions: Vec<[f32; 3]>,
@@ -16,6 +16,8 @@ pub fn build(relief: &Relief, area: &Area) -> Mesh {
     let center_x = (area.min_x + area.max_x) / 2.0;
     let center_y = (area.min_y + area.max_y) / 2.0;
     let corners: Vec<[f64; 3]> = top.cell_centers().map(|(x, y)| [x, y, top.at(x, y)]).collect();
+    let lean = relief.lean[0].hypot(relief.lean[1]);
+    let toward_plane = (lean >= 0.15).then(|| [-relief.lean[0] / lean, -relief.lean[1] / lean]);
 
     let ground_positions = corners
         .iter()
@@ -54,12 +56,21 @@ pub fn build(relief: &Relief, area: &Area) -> Mesh {
             let class = relief.top_class.at(x, y) as u8;
             let rise = heights[highest] - heights.iter().copied().fold(f64::INFINITY, f64::min);
 
-            if rise > 1.5 && !matches!(class, 3..=5) {
-                let east = (heights[1] + heights[2] - heights[0] - heights[3]) / 2.0;
-                let north = (heights[2] + heights[3] - heights[0] - heights[1]) / 2.0;
-                let length = east.hypot(north);
-                let facing = (length > 0.0).then(|| [-east / length, -north / length]);
-                let color = hidden_color(6).map(|channel| (channel * sunlight(facing) / 255.0) as f32);
+            let east = (heights[1] + heights[2] - heights[0] - heights[3]) / 2.0;
+            let north = (heights[2] + heights[3] - heights[0] - heights[1]) / 2.0;
+            let length = east.hypot(north);
+            let facing = (length > 0.0).then(|| [-east / length, -north / length]);
+            let middle = [0, 1, 2].map(|axis| quad.iter().map(|&index| corners[index][axis]).sum::<f64>() / 4.0);
+            let photo_shows_it = match (facing, toward_plane) {
+                (Some(facing), Some(plane)) => {
+                    facing[0] * plane[0] + facing[1] * plane[1] > 0.3
+                        && relief.seen_on_photo(middle, top.cell_size() / lean)
+                }
+                _ => false,
+            };
+
+            if rise > 1.5 && !matches!(class, 3..=5) && !photo_shows_it {
+                let color = relief.facade.map(|channel| (channel * sunlight(facing) / 255.0).min(1.0) as f32);
                 let first = mesh.wall_positions.len() as u32;
                 for index in quad {
                     mesh.wall_positions.push(mesh.ground_positions[index]);
@@ -102,5 +113,30 @@ mod tests {
         assert!(!mesh.wall_triangles.is_empty());
         assert!(mesh.wall_positions.iter().all(|position| position[0].abs() < 1.0));
         assert!(mesh.ground_triangles.len() > 10 * mesh.wall_triangles.len());
+    }
+
+    #[test]
+    fn walls_facing_the_plane_keep_the_photo_and_the_others_get_the_facade_color() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let mut points = Vec::new();
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                let inside = x.abs() < 5.0 && y.abs() < 5.0;
+                let (z, class) = if inside { (10.0, 6) } else { (0.0, 2) };
+                points.push(LidarPoint { position: [x, y, z], class });
+            }
+        }
+        let photo = RgbImage::from_fn(200, 200, |column, row| {
+            let x = -20.0 + (column as f64 + 0.5) * 0.2;
+            let y = 20.0 - (row as f64 + 0.5) * 0.2;
+            if (x - 2.0).abs() < 5.0 && y.abs() < 5.0 { Rgb([255, 255, 255]) } else { Rgb([0, 0, 0]) }
+        });
+
+        let mesh = build(&Relief::measure(&points, &photo, &area), &area);
+
+        assert!(mesh.wall_positions.iter().any(|position| position[0] > 4.0));
+        assert!(mesh.wall_positions.iter().all(|position| position[0] > -4.0 || position[1].abs() > 4.0));
     }
 }

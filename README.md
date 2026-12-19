@@ -20,9 +20,9 @@ The scene comes from the airborne laser scan of France ([LiDAR HD](https://geose
 3. Tiles are Cloud Optimized Point Clouds (COPC): only the parts of the file inside the square are downloaded, with HTTP range requests, a few MB instead of the whole 250 MB tile.
 4. The aerial photo of the same square comes from the Géoplateforme WMS.
 5. The aerial photo is not taken straight down everywhere: building tops lean a little away from where the plane was. The lean is measured by sliding the roof edges found in the LiDAR over the edges seen on the photo, and kept where they match best.
-6. Each point the photo sees, the highest one at its place once the lean is applied, takes the color of its pixel. Points the photo cannot see, walls and ground under trees, get a color from their LiDAR class (facade, ground, vegetation), shaded by the way the wall faces the sun. Noise and artefact points are dropped.
+6. Each point the photo sees, the highest one at its place once the lean is applied, takes the color of its pixel. Since the plane looked a little sideways, the photo also shows the walls facing it, and their points get their real color too. Points the photo cannot see, the other walls and the ground under trees, get a color from their LiDAR class: for walls, the average color of the walls the photo does show, so brick in Toulouse and stone in Paris; shaded by the way the wall faces the sun. Noise and artefact points are dropped.
 7. The scene is centered on the address, lowest point at zero, in meters, and written as a binary PLY (Z up) that states it has no face, so viewers draw points and do not join them.
-8. For the GLB, the highest point of every 50 cm cell becomes a vertex of one continuous surface, holes filled from their neighbors. Steep steps on buildings become walls with their own shaded facade color; the rest is textured with the aerial photo, lean corrected. Materials are unlit: the photo already holds the sunlight. Y up, as glTF wants.
+8. For the GLB, the highest point of every 50 cm cell becomes a vertex of one continuous surface, holes filled from their neighbors. Walls facing the plane keep the aerial photo, which shows them, unless a taller building stands in front of them on the photo. The other walls get the measured facade color, shaded; the rest is textured with the aerial photo, lean corrected. Materials are unlit: the photo already holds the sunlight. Y up, as glTF wants.
 
 No API key, no account. Everything after the download runs on your machine.
 
@@ -55,7 +55,7 @@ src/glb.rs            GLB export (mesh, photo embedded)
 
 ## Limits
 
-- Walls get a plain facade color, not their real one: no open photo shows them. Street-level photos ([Panoramax](https://panoramax.fr)) could, one day.
+- Only the walls facing the plane get their real look, seen at a steep angle, so blurry. The others get one plain color for the whole scene. Street-level photos ([Panoramax](https://panoramax.fr)) could show them all, one day.
 - The roof lean is measured once for the whole square. Where the aerial photo is stitched from two flights, part of the roofs keep a small offset.
 - Large squares get heavy fast: about 1.4 million points for `--radius 100` in a city center, 12 million for `--radius 300`.
 

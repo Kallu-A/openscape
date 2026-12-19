@@ -54,26 +54,20 @@ pub fn read_points(url: &str, area: &Area) -> Result<Vec<LidarPoint>, Box<dyn Er
 }
 
 pub fn colorize(points: &[LidarPoint], photo: &RgbImage, area: &Area, relief: &Relief) -> Vec<ColoredPoint> {
-    let on_photo: Vec<[f64; 2]> = points.iter().map(|point| relief.on_photo(point.position)).collect();
-    let mut seen_from_above = Grid::new(area, 0.5);
-    for (point, &[x, y]) in points.iter().zip(&on_photo) {
-        seen_from_above.raise(x, y, point.position[2]);
-    }
-
     let center_x = (area.min_x + area.max_x) / 2.0;
     let center_y = (area.min_y + area.max_y) / 2.0;
     points
         .iter()
-        .zip(&on_photo)
-        .map(|(point, &[photo_x, photo_y])| {
+        .map(|point| {
             let [x, y, z] = point.position;
-            let hidden = z < seen_from_above.at(photo_x, photo_y) - 0.5;
-            let (color, normal) = if hidden {
-                let facing = outward(&relief.top, x, y);
-                let color = hidden_color(point.class).map(|channel| (channel * sunlight(facing)).round() as u8);
-                (color, facing.map_or([0.0, 0.0, 1.0], |[east, north]| [east as f32, north as f32, 0.0]))
-            } else {
+            let (color, normal) = if relief.seen_on_photo(point.position, 0.5) {
+                let [photo_x, photo_y] = relief.on_photo(point.position);
                 (photo_color(photo, area, photo_x, photo_y), surface_normal(&relief.top, x, y))
+            } else {
+                let facing = outward(&relief.top, x, y);
+                let light = sunlight(facing);
+                let color = relief.hidden_color(point.class).map(|channel| (channel * light).min(255.0).round() as u8);
+                (color, facing.map_or([0.0, 0.0, 1.0], |[east, north]| [east as f32, north as f32, 0.0]))
             };
             ColoredPoint {
                 position: [(x - center_x) as f32, (y - center_y) as f32, (z - relief.lowest) as f32],
@@ -84,7 +78,7 @@ pub fn colorize(points: &[LidarPoint], photo: &RgbImage, area: &Area, relief: &R
         .collect()
 }
 
-fn photo_color(photo: &RgbImage, area: &Area, x: f64, y: f64) -> [u8; 3] {
+pub fn photo_color(photo: &RgbImage, area: &Area, x: f64, y: f64) -> [u8; 3] {
     let last_column = (photo.width() - 1) as f64;
     let last_row = (photo.height() - 1) as f64;
     let column = ((x - area.min_x) / (area.max_x - area.min_x) * photo.width() as f64).clamp(0.0, last_column);
@@ -92,16 +86,8 @@ fn photo_color(photo: &RgbImage, area: &Area, x: f64, y: f64) -> [u8; 3] {
     photo.get_pixel(column as u32, row as u32).0
 }
 
-pub fn hidden_color(class: u8) -> [f64; 3] {
-    match class {
-        3..=5 => [70.0, 95.0, 55.0],
-        2 | 9 | 17 => [125.0, 122.0, 115.0],
-        _ => [200.0, 188.0, 168.0],
-    }
-}
-
 pub fn sunlight(facing: Option<[f64; 2]>) -> f64 {
-    facing.map_or(0.75, |[east, north]| 0.6 + 0.4 * (-(east + north) * 0.71).max(0.0))
+    facing.map_or(0.9, |[east, north]| 0.8 + 0.4 * (-(east + north) * 0.71).max(0.0))
 }
 
 fn outward(top: &Grid, x: f64, y: f64) -> Option<[f64; 2]> {

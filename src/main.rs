@@ -64,6 +64,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         "roofs lean {:.2} m east and {:.2} m north per meter of height on the photo",
         relief.lean[0], relief.lean[1]
     );
+    let [red, green, blue] = relief.facade;
+    println!("facade color measured on the walls the photo shows: rgb({red:.0}, {green:.0}, {blue:.0})");
     let scene = scene::colorize(&points, &photo.pixels, &area, &relief);
     let mesh = mesh::build(&relief, &area);
 
