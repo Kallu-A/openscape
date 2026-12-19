@@ -7,6 +7,7 @@ mod grid;
 mod http;
 mod mesh;
 mod outlines;
+mod photo;
 mod ply;
 mod range_reader;
 mod relief;
@@ -74,7 +75,7 @@ fn main() -> Result<()> {
     report_points(&points);
 
     println!("downloading the aerial photo");
-    let photo = scene::lift_shadows(&country.aerial_photo(&area, PHOTO_RESOLUTION)?);
+    let photo = photo::lift_shadows(&country.aerial_photo(&area, PHOTO_RESOLUTION)?);
     let water = or_nothing(country.water(&area), "no water outlines");
     println!("{} water surfaces", water.len());
     let mut relief = Relief::measure(&points, &photo, &buildings, &area);
@@ -96,7 +97,7 @@ fn main() -> Result<()> {
     }
     let photo = if args.winter {
         mesh.turn_to_winter();
-        scene::snow(&photo)
+        photo::snow(&photo)
     } else {
         photo
     };
@@ -158,10 +159,10 @@ fn add_landscape(country: &dyn Country, mesh: &mut Mesh, place: &Place, area: &A
     let photo_resolution = (side / 2000.0).clamp(1.0, 5.0);
     let landscape = country
         .terrain(&wide, terrain_cell)
-        .and_then(|terrain| Ok((terrain, scene::lift_shadows(&country.aerial_photo(&wide, photo_resolution)?))));
+        .and_then(|terrain| Ok((terrain, photo::lift_shadows(&country.aerial_photo(&wide, photo_resolution)?))));
     match landscape {
         Ok((terrain, photo)) => {
-            let photo = if winter { scene::snow(&photo) } else { photo };
+            let photo = if winter { photo::snow(&photo) } else { photo };
             mesh.horizon = Some(mesh::horizon(&wide, &terrain, photo, area, mesh.origin));
         }
         Err(error) => println!("no landscape around: {error}"),

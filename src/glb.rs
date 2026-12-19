@@ -3,6 +3,7 @@ use crate::mesh::Mesh;
 use image::codecs::jpeg::JpegEncoder;
 use image::{ImageFormat, RgbImage, imageops};
 use rayon::prelude::*;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Cursor};
@@ -129,38 +130,208 @@ fn chunks(triangles: &[[u32; 3]]) -> Vec<Chunk> {
     chunks
 }
 
-fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError> {
-    let mut bin: Vec<u8> = Vec::new();
-    let mut buffer_views = Vec::new();
-    let mut accessors = Vec::new();
-    let mut primitives = Vec::new();
-    let mut materials = Vec::new();
+const ARRAY_BUFFER: u32 = 34962;
+const ELEMENT_ARRAY_BUFFER: u32 = 34963;
+const SHORT: u32 = 5122;
+const UNSIGNED_BYTE: u32 = 5121;
+const UNSIGNED_SHORT: u32 = 5123;
+const LINEAR: u32 = 9729;
+const LINEAR_MIPMAP_LINEAR: u32 = 9987;
+const CLAMP_TO_EDGE: u32 = 33071;
+const REPEAT: u32 = 10497;
+const PHOTO_SAMPLER: usize = 0;
+const FACADE_SAMPLER: usize = 1;
 
-    let mut add_view = |bin: &mut Vec<u8>, bytes: &[u8], target: Option<u32>, stride: Option<usize>| -> usize {
-        while bin.len() % 4 != 0 {
-            bin.push(0);
+#[derive(Default)]
+struct Document {
+    bin: Vec<u8>,
+    buffer_views: Vec<Value>,
+    accessors: Vec<Value>,
+    images: Vec<Value>,
+    textures: Vec<Value>,
+    materials: Vec<Value>,
+    primitives: Vec<Value>,
+}
+
+impl Document {
+    fn view(&mut self, bytes: &[u8], target: Option<u32>, stride: Option<usize>) -> usize {
+        while self.bin.len() % 4 != 0 {
+            self.bin.push(0);
         }
-        let offset = bin.len();
-        bin.extend_from_slice(bytes);
-        let target = target.map_or(String::new(), |target| format!(r#","target":{target}"#));
-        let stride = stride.map_or(String::new(), |stride| format!(r#","byteStride":{stride}"#));
-        buffer_views.push(format!(
-            r#"{{"buffer":0,"byteOffset":{offset},"byteLength":{}{target}{stride}}}"#,
-            bytes.len()
-        ));
-        buffer_views.len() - 1
-    };
-    let mut add_accessor = |accessor: String| -> usize {
-        accessors.push(accessor);
-        accessors.len() - 1
-    };
-    let unlit = r#""doubleSided":true,"extensions":{"KHR_materials_unlit":{}}"#;
-    let jpeg = |image: &RgbImage| -> Result<Vec<u8>, image::ImageError> {
-        let mut bytes = Vec::new();
-        JpegEncoder::new_with_quality(&mut bytes, PHOTO_QUALITY).encode_image(image)?;
-        Ok(bytes)
-    };
+        let mut view = json!({ "buffer": 0, "byteOffset": self.bin.len(), "byteLength": bytes.len() });
+        if let Some(target) = target {
+            view["target"] = json!(target);
+        }
+        if let Some(stride) = stride {
+            view["byteStride"] = json!(stride);
+        }
+        self.bin.extend_from_slice(bytes);
+        self.buffer_views.push(view);
+        self.buffer_views.len() - 1
+    }
 
+    fn accessor(&mut self, accessor: Value) -> usize {
+        self.accessors.push(accessor);
+        self.accessors.len() - 1
+    }
+
+    fn texture(&mut self, bytes: &[u8], mime: &str, sampler: usize) -> usize {
+        let view = self.view(bytes, None, None);
+        self.images.push(json!({ "bufferView": view, "mimeType": mime }));
+        let image = self.images.len() - 1;
+        self.textures.push(json!({ "source": image, "sampler": sampler }));
+        self.textures.len() - 1
+    }
+
+    fn add(&mut self, surface: &Surface, scale: f32) {
+        for chunk in chunks(surface.triangles) {
+            let count = chunk.vertices.len();
+            let quantized: Vec<[i16; 3]> = chunk
+                .vertices
+                .iter()
+                .map(|&vertex| up_y(surface.positions[vertex]).map(|value| (value / scale).round() as i16))
+                .collect();
+            let (min, max) = quantized.iter().fold(([i16::MAX; 3], [i16::MIN; 3]), |(min, max), position| {
+                ([0, 1, 2].map(|k| min[k].min(position[k])), [0, 1, 2].map(|k| max[k].max(position[k])))
+            });
+            let bytes: Vec<u8> = quantized
+                .iter()
+                .flat_map(|position| position.iter().flat_map(|value| value.to_le_bytes()).chain([0, 0]))
+                .collect();
+            let view = self.view(&bytes, Some(ARRAY_BUFFER), Some(8));
+            let position = self.accessor(json!({
+                "bufferView": view, "componentType": SHORT, "count": count, "type": "VEC3", "min": min, "max": max,
+            }));
+            let mut attributes = json!({ "POSITION": position });
+
+            let mut base_color = None;
+            if let Some(uvs) = surface.uvs {
+                let chunk_uvs: Vec<[f32; 2]> = chunk.vertices.iter().map(|&vertex| uvs[vertex]).collect();
+                let low = chunk_uvs.iter().fold([f32::INFINITY; 2], |low, uv| [low[0].min(uv[0]), low[1].min(uv[1])]);
+                let high = chunk_uvs.iter().fold([f32::NEG_INFINITY; 2], |high, uv| [high[0].max(uv[0]), high[1].max(uv[1])]);
+                let span = [0, 1].map(|k| (high[k] - low[k]).max(1e-6));
+                let bytes: Vec<u8> = chunk_uvs
+                    .iter()
+                    .flat_map(|uv| [0, 1].map(|k| (((uv[k] - low[k]) / span[k]) * 65_535.0).round() as u16))
+                    .flat_map(|value| value.to_le_bytes())
+                    .collect();
+                let view = self.view(&bytes, Some(ARRAY_BUFFER), None);
+                attributes["TEXCOORD_0"] = json!(self.accessor(json!({
+                    "bufferView": view, "componentType": UNSIGNED_SHORT, "normalized": true, "count": count, "type": "VEC2",
+                })));
+                base_color = surface.texture.map(|texture| {
+                    json!({ "index": texture, "extensions": { "KHR_texture_transform": { "offset": low, "scale": span } } })
+                });
+            }
+            if let Some(colors) = surface.colors {
+                let bytes: Vec<u8> = chunk
+                    .vertices
+                    .iter()
+                    .flat_map(|&vertex| {
+                        colors[vertex].map(|channel| (linear_light(channel) * 255.0).round() as u8).into_iter().chain([0])
+                    })
+                    .collect();
+                let view = self.view(&bytes, Some(ARRAY_BUFFER), Some(4));
+                attributes["COLOR_0"] = json!(self.accessor(json!({
+                    "bufferView": view, "componentType": UNSIGNED_BYTE, "normalized": true, "count": count, "type": "VEC3",
+                })));
+            }
+            let bytes: Vec<u8> = chunk.triangles.iter().flatten().flat_map(|index| index.to_le_bytes()).collect();
+            let view = self.view(&bytes, Some(ELEMENT_ARRAY_BUFFER), None);
+            let indices = self.accessor(json!({
+                "bufferView": view, "componentType": UNSIGNED_SHORT, "count": chunk.triangles.len() * 3, "type": "SCALAR",
+            }));
+
+            let mut appearance = json!({ "metallicFactor": 0, "roughnessFactor": 1 });
+            if let Some(base_color) = base_color {
+                appearance["baseColorTexture"] = base_color;
+            }
+            self.materials.push(json!({
+                "name": surface.name,
+                "pbrMetallicRoughness": appearance,
+                "doubleSided": true,
+                "extensions": { "KHR_materials_unlit": {} },
+            }));
+            let material = self.materials.len() - 1;
+            self.primitives.push(json!({ "attributes": attributes, "indices": indices, "material": material }));
+        }
+    }
+
+    fn into_glb(mut self, extras: Value, credit: &str, scale: f32) -> Vec<u8> {
+        while self.bin.len() % 4 != 0 {
+            self.bin.push(0);
+        }
+        let document = json!({
+            "asset": { "version": "2.0", "generator": "openscape", "copyright": credit },
+            "extensionsUsed": ["KHR_materials_unlit", "KHR_mesh_quantization", "KHR_texture_transform"],
+            "extensionsRequired": ["KHR_mesh_quantization", "KHR_texture_transform"],
+            "scene": 0,
+            "scenes": [{ "nodes": [0], "extras": extras }],
+            "nodes": [{ "mesh": 0, "name": "scene", "scale": [scale, scale, scale] }],
+            "meshes": [{ "primitives": self.primitives }],
+            "materials": self.materials,
+            "textures": self.textures,
+            "images": self.images,
+            "samplers": [
+                { "magFilter": LINEAR, "minFilter": LINEAR_MIPMAP_LINEAR, "wrapS": CLAMP_TO_EDGE, "wrapT": CLAMP_TO_EDGE },
+                { "magFilter": LINEAR, "minFilter": LINEAR_MIPMAP_LINEAR, "wrapS": REPEAT, "wrapT": REPEAT },
+            ],
+            "accessors": self.accessors,
+            "bufferViews": self.buffer_views,
+            "buffers": [{ "byteLength": self.bin.len() }],
+        });
+        let mut json = document.to_string().into_bytes();
+        while json.len() % 4 != 0 {
+            json.push(b' ');
+        }
+
+        let total = 12 + 8 + json.len() + 8 + self.bin.len();
+        let mut glb = Vec::with_capacity(total);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json);
+        glb.extend_from_slice(&(self.bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&self.bin);
+        glb
+    }
+}
+
+fn up_y([east, north, up]: [f32; 3]) -> [f32; 3] {
+    [east, up, -north]
+}
+
+fn jpeg(image: &RgbImage) -> Result<Vec<u8>, image::ImageError> {
+    let mut bytes = Vec::new();
+    JpegEncoder::new_with_quality(&mut bytes, PHOTO_QUALITY).encode_image(image)?;
+    Ok(bytes)
+}
+
+fn scene_extras(mesh: &Mesh) -> Value {
+    let centimeters = |value: f32| (value * 100.0).round() / 100.0;
+    json!({
+        "night": mesh.night,
+        "winter": mesh.winter,
+        "country": mesh.provenance.country,
+        "coordinates": mesh.provenance.coordinates,
+        "origin": [mesh.origin[0], mesh.origin[1]],
+        "lowest": mesh.origin[2],
+        "buildings": mesh.footprints.iter().map(|footprint| json!({
+            "ring": footprint.ring.iter().map(|&[east, north]| [centimeters(east), centimeters(north)]).collect::<Vec<_>>(),
+            "base": centimeters(footprint.base),
+            "top": centimeters(footprint.top),
+            "nature": footprint.nature,
+            "usage": footprint.usage,
+            "floors": footprint.floors,
+            "height": footprint.height,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError> {
     let parts = ground_parts(mesh, photo);
     let jpegs: Vec<Result<Vec<u8>, image::ImageError>> = parts.par_iter().map(|part| jpeg(&part.photo)).collect();
     let pngs: Vec<Result<Vec<u8>, image::ImageError>> = mesh
@@ -173,36 +344,26 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
         })
         .collect();
 
-    let mut images = Vec::new();
-    let mut textures = Vec::new();
-    let mut add_texture = |bin: &mut Vec<u8>, bytes: &[u8], mime: &str, sampler: usize| -> usize {
-        let view = add_view(bin, bytes, None, None);
-        images.push(format!(r#"{{"bufferView":{view},"mimeType":"{mime}"}}"#));
-        textures.push(format!(r#"{{"source":{},"sampler":{sampler}}}"#, images.len() - 1));
-        textures.len() - 1
-    };
-
+    let mut document = Document::default();
     let mut surfaces = Vec::new();
     for (part, bytes) in parts.iter().zip(jpegs) {
-        let texture = add_texture(&mut bin, &bytes?, "image/jpeg", 0);
         surfaces.push(Surface {
             name: "aerial photo".to_string(),
             positions: &part.positions,
             triangles: &part.triangles,
             uvs: Some(&part.uvs),
             colors: Some(&part.colors),
-            texture: Some(texture),
+            texture: Some(document.texture(&bytes?, "image/jpeg", PHOTO_SAMPLER)),
         });
     }
     if let Some(horizon) = &mesh.horizon {
-        let texture = add_texture(&mut bin, &jpeg(&horizon.photo)?, "image/jpeg", 0);
         surfaces.push(Surface {
             name: "horizon".to_string(),
             positions: &horizon.positions,
             triangles: &horizon.triangles,
             uvs: Some(&horizon.uvs),
             colors: Some(&horizon.colors),
-            texture: Some(texture),
+            texture: Some(document.texture(&jpeg(&horizon.photo)?, "image/jpeg", PHOTO_SAMPLER)),
         });
     }
     surfaces.push(Surface {
@@ -214,158 +375,26 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
         texture: None,
     });
     for (facade, png) in mesh.facades.iter().zip(pngs) {
-        let texture = add_texture(&mut bin, &png?, "image/png", 1);
         surfaces.push(Surface {
             name: format!("{:?} {:?} facade", facade.look.material, facade.look.openings),
             positions: &facade.positions,
             triangles: &facade.triangles,
             uvs: Some(&facade.uvs),
             colors: Some(&facade.colors),
-            texture: Some(texture),
+            texture: Some(document.texture(&png?, "image/png", FACADE_SAMPLER)),
         });
     }
 
-    let up_y = |[east, north, up]: [f32; 3]| [east, up, -north];
     let extent = surfaces
         .iter()
         .flat_map(|surface| surface.positions.iter())
         .flat_map(|&position| up_y(position))
         .fold(0.0_f32, |extent, value| extent.max(value.abs()));
     let scale = (extent / 32_000.0).max(1e-6);
-
     for surface in &surfaces {
-        for chunk in chunks(surface.triangles) {
-            let vertex_count = chunk.vertices.len();
-            let quantized: Vec<[i16; 3]> = chunk
-                .vertices
-                .iter()
-                .map(|&vertex| up_y(surface.positions[vertex]).map(|value| (value / scale).round() as i16))
-                .collect();
-            let (min, max) = quantized.iter().fold(([i16::MAX; 3], [i16::MIN; 3]), |(min, max), p| {
-                ([0, 1, 2].map(|k| min[k].min(p[k])), [0, 1, 2].map(|k| max[k].max(p[k])))
-            });
-            let position_bytes: Vec<u8> = quantized
-                .iter()
-                .flat_map(|position| position.iter().flat_map(|value| value.to_le_bytes()).chain([0, 0]))
-                .collect();
-            let position_view = add_view(&mut bin, &position_bytes, Some(34962), Some(8));
-            let mut attributes = vec![format!(
-                r#""POSITION":{}"#,
-                add_accessor(format!(
-                    r#"{{"bufferView":{position_view},"componentType":5122,"count":{vertex_count},"type":"VEC3","min":[{},{},{}],"max":[{},{},{}]}}"#,
-                    min[0], min[1], min[2], max[0], max[1], max[2]
-                ))
-            )];
-
-            let mut transform = String::new();
-            if let Some(uvs) = surface.uvs {
-                let chunk_uvs: Vec<[f32; 2]> = chunk.vertices.iter().map(|&vertex| uvs[vertex]).collect();
-                let low = chunk_uvs.iter().fold([f32::INFINITY; 2], |low, uv| [low[0].min(uv[0]), low[1].min(uv[1])]);
-                let high = chunk_uvs.iter().fold([f32::NEG_INFINITY; 2], |high, uv| [high[0].max(uv[0]), high[1].max(uv[1])]);
-                let span = [0, 1].map(|k| (high[k] - low[k]).max(1e-6));
-                let bytes: Vec<u8> = chunk_uvs
-                    .iter()
-                    .flat_map(|uv| [0, 1].map(|k| (((uv[k] - low[k]) / span[k]) * 65_535.0).round() as u16))
-                    .flat_map(|value| value.to_le_bytes())
-                    .collect();
-                let view = add_view(&mut bin, &bytes, Some(34962), None);
-                attributes.push(format!(
-                    r#""TEXCOORD_0":{}"#,
-                    add_accessor(format!(
-                        r#"{{"bufferView":{view},"componentType":5123,"normalized":true,"count":{vertex_count},"type":"VEC2"}}"#
-                    ))
-                ));
-                transform = format!(
-                    r#","extensions":{{"KHR_texture_transform":{{"offset":[{},{}],"scale":[{},{}]}}}}"#,
-                    low[0], low[1], span[0], span[1]
-                );
-            }
-            if let Some(colors) = surface.colors {
-                let bytes: Vec<u8> = chunk
-                    .vertices
-                    .iter()
-                    .flat_map(|&vertex| {
-                        colors[vertex].map(|channel| (linear_light(channel) * 255.0).round() as u8).into_iter().chain([0])
-                    })
-                    .collect();
-                let view = add_view(&mut bin, &bytes, Some(34962), Some(4));
-                attributes.push(format!(
-                    r#""COLOR_0":{}"#,
-                    add_accessor(format!(
-                        r#"{{"bufferView":{view},"componentType":5121,"normalized":true,"count":{vertex_count},"type":"VEC3"}}"#
-                    ))
-                ));
-            }
-            let index_bytes: Vec<u8> = chunk.triangles.iter().flatten().flat_map(|index| index.to_le_bytes()).collect();
-            let index_view = add_view(&mut bin, &index_bytes, Some(34963), None);
-            let index_accessor = add_accessor(format!(
-                r#"{{"bufferView":{index_view},"componentType":5123,"count":{},"type":"SCALAR"}}"#,
-                chunk.triangles.len() * 3
-            ));
-
-            let base_color = surface.texture.map_or(String::new(), |texture| {
-                format!(r#""baseColorTexture":{{"index":{texture}{transform}}},"#)
-            });
-            materials.push(format!(
-                r#"{{"name":"{}","pbrMetallicRoughness":{{{base_color}"metallicFactor":0,"roughnessFactor":1}},{unlit}}}"#,
-                surface.name
-            ));
-            primitives.push(format!(
-                r#"{{"attributes":{{{}}},"indices":{index_accessor},"material":{}}}"#,
-                attributes.join(","),
-                materials.len() - 1
-            ));
-        }
+        document.add(surface, scale);
     }
-    while bin.len() % 4 != 0 {
-        bin.push(0);
-    }
-
-    let extras = serde_json::json!({
-        "night": mesh.night,
-        "winter": mesh.winter,
-        "country": mesh.provenance.country,
-        "coordinates": mesh.provenance.coordinates,
-        "origin": [mesh.origin[0], mesh.origin[1]],
-        "lowest": mesh.origin[2],
-        "buildings": mesh.footprints.iter().map(|footprint| serde_json::json!({
-            "ring": footprint.ring.iter().map(|[east, north]| [(east * 100.0).round() / 100.0, (north * 100.0).round() / 100.0]).collect::<Vec<_>>(),
-            "base": (footprint.base * 100.0).round() / 100.0,
-            "top": (footprint.top * 100.0).round() / 100.0,
-            "nature": footprint.nature,
-            "usage": footprint.usage,
-            "floors": footprint.floors,
-            "height": footprint.height,
-        })).collect::<Vec<_>>(),
-    });
-    let credit = serde_json::Value::from(mesh.provenance.credit.as_str());
-    let json = format!(
-        r#"{{"asset":{{"version":"2.0","generator":"openscape","copyright":{credit}}},"extensionsUsed":["KHR_materials_unlit","KHR_mesh_quantization","KHR_texture_transform"],"extensionsRequired":["KHR_mesh_quantization","KHR_texture_transform"],"scene":0,"scenes":[{{"nodes":[0],"extras":{extras}}}],"nodes":[{{"mesh":0,"name":"scene","scale":[{scale},{scale},{scale}]}}],"meshes":[{{"primitives":[{}]}}],"materials":[{}],"textures":[{}],"images":[{}],"samplers":[{{"magFilter":9729,"minFilter":9987,"wrapS":33071,"wrapT":33071}},{{"magFilter":9729,"minFilter":9987,"wrapS":10497,"wrapT":10497}}],"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
-        primitives.join(","),
-        materials.join(","),
-        textures.join(","),
-        images.join(","),
-        accessors.join(","),
-        buffer_views.join(","),
-        bin.len()
-    );
-    let mut json = json.into_bytes();
-    while json.len() % 4 != 0 {
-        json.push(b' ');
-    }
-
-    let total = 12 + 8 + json.len() + 8 + bin.len();
-    let mut glb = Vec::with_capacity(total);
-    glb.extend_from_slice(b"glTF");
-    glb.extend_from_slice(&2u32.to_le_bytes());
-    glb.extend_from_slice(&(total as u32).to_le_bytes());
-    glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
-    glb.extend_from_slice(b"JSON");
-    glb.extend_from_slice(&json);
-    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
-    glb.extend_from_slice(b"BIN\0");
-    glb.extend_from_slice(&bin);
-    Ok(glb)
+    Ok(document.into_glb(scene_extras(mesh), &mesh.provenance.credit, scale))
 }
 
 #[cfg(test)]

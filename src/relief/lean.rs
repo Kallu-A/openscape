@@ -1,0 +1,102 @@
+use crate::grid::Grid;
+use crate::scene::Area;
+use image::{RgbImage, imageops};
+use rayon::prelude::*;
+
+pub(super) fn estimate_lean(top: &Grid, ground: &Grid, photo: &RgbImage, area: &Area) -> [f64; 2] {
+    let step = top.cell_size();
+    let roof_edges: Vec<(f64, f64, f64)> = top
+        .cell_centers()
+        .filter_map(|(x, y)| {
+            let z = top.at(x, y);
+            let height = z - ground.at(x, y);
+            let drops = [(step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step)]
+                .iter()
+                .any(|(dx, dy)| z - top.at(x + dx, y + dy) > 2.5);
+            (height > 3.0 && drops).then_some((x, y, height))
+        })
+        .collect();
+    if roof_edges.is_empty() {
+        return [0.0, 0.0];
+    }
+    let samples: Vec<_> = roof_edges.iter().step_by(roof_edges.len() / 20_000 + 1).collect();
+
+    let edges = edge_strength(photo);
+    let (width, height) = (photo.width() as usize, photo.height() as usize);
+    let pixels_per_meter = width as f64 / (area.max_x - area.min_x);
+    let score = |lean: [f64; 2]| -> f64 {
+        samples
+            .iter()
+            .map(|&&(x, y, above_ground)| {
+                let column = (x + lean[0] * above_ground - area.min_x) * pixels_per_meter;
+                let row = (area.max_y - y - lean[1] * above_ground) * pixels_per_meter;
+                if column < 0.0 || row < 0.0 || column >= width as f64 || row >= height as f64 {
+                    0.0
+                } else {
+                    edges[row as usize * width + column as usize]
+                }
+            })
+            .sum()
+    };
+
+    let leans: Vec<[f64; 2]> = (-40..=40)
+        .flat_map(|east| (-40..=40).map(move |north| [east as f64 * 0.01, north as f64 * 0.01]))
+        .collect();
+    let scores: Vec<f64> = leans.par_iter().map(|&lean| score(lean)).collect();
+    let mut best = [0.0, 0.0];
+    let mut best_score = score(best);
+    for (lean, lean_score) in leans.into_iter().zip(scores) {
+        if lean_score > best_score {
+            best = lean;
+            best_score = lean_score;
+        }
+    }
+    best
+}
+
+fn edge_strength(photo: &RgbImage) -> Vec<f64> {
+    let gray = imageops::fast_blur(&imageops::grayscale(photo), 1.0);
+    let (width, height) = gray.dimensions();
+    let value = |column: u32, row: u32| gray.get_pixel(column, row).0[0] as f64;
+    let mut strength = vec![0.0; (width * height) as usize];
+    for row in 1..height.saturating_sub(1) {
+        for column in 1..width.saturating_sub(1) {
+            let east = value(column + 1, row) - value(column - 1, row);
+            let south = value(column, row + 1) - value(column, row - 1);
+            strength[(row * width + column) as usize] = east.hypot(south);
+        }
+    }
+    strength
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgb;
+
+    #[test]
+    fn a_roof_leaning_on_the_photo_is_measured_from_its_edges() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let mut top = Grid::new(&area, 0.5);
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                let z = if x.abs() < 5.0 && y.abs() < 5.0 { 10.0 } else { 0.0 };
+                top.raise(x, y, z);
+            }
+        }
+        let mut ground = Grid::new(&area, 10.0);
+        ground.fill_holes(0.0);
+        let photo = RgbImage::from_fn(200, 200, |column, row| {
+            let x = -20.0 + (column as f64 + 0.5) * 0.2;
+            let y = 20.0 - (row as f64 + 0.5) * 0.2;
+            if (x - 2.0).abs() < 5.0 && y.abs() < 5.0 { Rgb([255, 255, 255]) } else { Rgb([0, 0, 0]) }
+        });
+
+        let lean = estimate_lean(&top, &ground, &photo, &area);
+
+        assert!((lean[0] - 0.2).abs() < 0.05, "east lean {}", lean[0]);
+        assert!(lean[1].abs() < 0.05, "north lean {}", lean[1]);
+    }
+}

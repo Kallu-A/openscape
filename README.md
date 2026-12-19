@@ -75,17 +75,26 @@ src/http.rs           HTTP requests retried while a service is busy
 src/geometry.rs       rings: bounds, point in polygon, repeatable noise
 src/range_reader.rs   reads a remote file piece by piece with HTTP range requests
 src/scene.rs          LiDAR points inside the square, colored with the photo or by class
-src/stand_in.rs       stand-in points where LiDAR HD is missing: terrain, BD TOPO buildings and woods
-src/grid.rs           height grids: highest point, ground level
-src/relief.rs         measures how much roofs lean on the aerial photo
-src/roofs.rs          fits flat roof planes, patch by patch, inside each building outline
-src/mesh.rs           continuous surface: textured roofs and ground, facade walls, model trees
+src/photo.rs          aerial photo: color under a point, lifted shadows, snow, sunlight on a wall
+src/stand_in.rs       stand-in points where LiDAR is missing: terrain, recorded building heights, woods
+src/grid.rs           height grids: highest point, ground level, holes filled
+src/relief/mod.rs     the relief of the square: surfaces, buildings, water, colors seen on the photo
+src/relief/cleanup.rs lamp posts shaved off, roofs cut back onto their outlines
+src/relief/lean.rs    how much roofs lean on the aerial photo
+src/roofs.rs          roof planes patch by patch inside each building outline, chimney stacks
+src/mesh/mod.rs       the mesh and its build, from the relief to the GLB contents
+src/mesh/ground.rs    ground and roofs: shading, flat patches merged, plinth
+src/mesh/walls.rs     walls cut into shop or door level, floors, cornice and mansard
+src/mesh/props.rs     trees, chimney blocks, lamp posts
+src/mesh/horizon.rs   the low-detail landscape around
+src/mesh/tiles.rs     the scene cut into tiles
+src/mesh/seasons.rs   night and winter
 src/trees.rs          finds the trees: peaks of the high vegetation
 src/outlines.rs       building outlines, to straighten the walls
 src/facades.rs        facade style of each building and its generated texture
 src/ply.rs            PLY export (points)
 src/glb.rs            GLB export (mesh, photo embedded, building details for the viewer)
-viewer/index.html     Three.js viewer: sky, fog, day and night, walking, building details
+viewer/index.html     Three.js viewer: sky, day and night, tiles, walking, measuring, address search, building details
 ```
 
 The LiDAR tiles and the photo tiles download in parallel, and the heavy steps (roof planes building by building, the photo lean, the ground shading, point colors, texture encoding) run on every core with [rayon](https://crates.io/crates/rayon), with the same result as on one core.

@@ -1,0 +1,152 @@
+use super::{FacadeSurface, Mesh, local};
+use crate::building::Material;
+use crate::facades::{Look, Openings, Style};
+use crate::outlines::Outlines;
+use crate::photo::sunlight;
+use crate::relief::Relief;
+
+pub(super) struct Walls<'a> {
+    pub(super) relief: &'a Relief,
+    pub(super) outlines: &'a Outlines,
+    pub(super) styles: &'a [Style],
+    pub(super) bases: &'a [f64],
+    pub(super) corners: &'a [[f64; 3]],
+    pub(super) placed: &'a [[f64; 3]],
+    pub(super) origin: [f64; 3],
+}
+
+impl Walls<'_> {
+    pub(super) fn add(&self, mesh: &mut Mesh, quad: [usize; 4]) -> bool {
+        let (relief, corners, placed, origin) = (self.relief, self.corners, self.placed, self.origin);
+        let surface = &relief.surface;
+        let heights = quad.map(|index| corners[index][2]);
+        let highest = (0..4).max_by(|&a, &b| heights[a].total_cmp(&heights[b])).unwrap_or(0);
+        let rise = heights[highest] - heights.iter().copied().fold(f64::INFINITY, f64::min);
+
+        let wall = (rise > 1.5).then(|| {
+            let [x, y, _] = corners[quad[highest]];
+            let middle = [0, 1, 2].map(|axis| quad.iter().map(|&index| corners[index][axis]).sum::<f64>() / 4.0);
+            let east = surface.at(middle[0] + 1.5, middle[1]) - surface.at(middle[0] - 1.5, middle[1]);
+            let north = surface.at(middle[0], middle[1] + 1.5) - surface.at(middle[0], middle[1] - 1.5);
+            let length = east.hypot(north);
+            let facing = (length > 0.5).then(|| [-east / length, -north / length]);
+            ([x, y], middle, facing)
+        });
+        let Some(([x, y], middle, facing)) = wall else {
+            return false;
+        };
+        let building = relief.building_at(x, y);
+        let default_style = Style::of(None);
+        let style = building.map_or(&default_style, |index| &self.styles[index]);
+        let base = building
+            .map(|index| self.bases[index])
+            .filter(|base| base.is_finite())
+            .unwrap_or_else(|| relief.ground.at(middle[0], middle[1]));
+        let (start, along, facing) = match self.outlines.edge_near([middle[0], middle[1]]) {
+            Some([a, b]) if (b[0] - a[0]).hypot(b[1] - a[1]) > 0.0 => {
+                let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+                let along = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+                let away_from_roof = (middle[0] - x) * along[1] - (middle[1] - y) * along[0];
+                let side = if away_from_roof < 0.0 { -1.0 } else { 1.0 };
+                (a, along, Some([side * along[1], -side * along[0]]))
+            }
+            _ => ([0.0, 0.0], facing.map_or([1.0, 0.0], |[east, north]| [-north, east]), facing),
+        };
+        let color = relief.facade_at(x, y).map(|channel| channel * sunlight(facing) * style.tint);
+        let zinc = [125.0, 132.0, 140.0].map(|channel| channel * sunlight(facing));
+        let cornice = color.map(|channel| (channel * 1.15).min(255.0));
+
+        let quad_corners = quad.map(|index| placed[index]);
+        let foot = quad_corners.iter().map(|corner| corner[2]).fold(f64::INFINITY, f64::min);
+        let top = heights[highest];
+        let street_facade = foot - relief.ground.at(middle[0], middle[1]) < 2.0 && top - foot >= 4.0;
+        let on_outline = self.outlines.distance([middle[0], middle[1]]).is_some_and(|distance| distance < 0.6);
+        let flats = style.look.openings == Openings::Windows;
+
+        let mut pieces: Vec<(Look, Vec<[f64; 3]>, [f64; 3], f64)> = Vec::new();
+        if street_facade && flats {
+            let ground_floor = base + style.floor_height;
+            let street = if style.shops { Openings::Shopfront } else { Openings::Entrance };
+            let (below, above) = split_at_height(&quad_corners, ground_floor);
+            pieces.push((style.look.with_openings(street), below, color, base));
+            let roof_line = if style.mansard { top - style.floor_height } else { top };
+            if roof_line - 0.5 > ground_floor {
+                let (floors, rest) = split_at_height(&above, roof_line - 0.5);
+                let (band, roof) = split_at_height(&rest, roof_line);
+                pieces.push((style.look, floors, color, base));
+                pieces.push((Look::plain(Openings::Blind, Material::Render), band, cornice, base));
+                pieces.push((Look::plain(Openings::Mansard, Material::Render), roof, zinc, roof_line));
+            } else {
+                pieces.push((style.look, above, color, base));
+            }
+        } else if street_facade {
+            pieces.push((style.look, quad_corners.to_vec(), color, base));
+        } else if on_outline || building.is_none() {
+            pieces.push((style.look.with_openings(Openings::Blind), quad_corners.to_vec(), color, base));
+        } else {
+            pieces.push((Look::plain(Openings::Zinc, Material::Render), quad_corners.to_vec(), zinc, base));
+        }
+
+        for (look, polygon, color, bottom) in pieces {
+            let span = polygon.iter().map(|corner| corner[2]).fold(f64::NEG_INFINITY, f64::max)
+                - polygon.iter().map(|corner| corner[2]).fold(f64::INFINITY, f64::min);
+            if polygon.len() < 3 || span < 0.01 {
+                continue;
+            }
+            let (bays, floors) = look.openings.tile();
+            let facade = facade_surface(&mut mesh.facades, look);
+            let first = facade.positions.len() as u32;
+            for &[px, py, pz] in &polygon {
+                let occlusion = 0.7 + 0.3 * ((pz - base) / 8.0).clamp(0.0, 1.0);
+                let across = (px - start[0]) * along[0] + (py - start[1]) * along[1];
+                facade.positions.push(local([px, py, pz], origin));
+                facade.uvs.push([
+                    (across / (style.bay_width * bays as f64)) as f32,
+                    (-(pz - bottom) / (style.floor_height * floors as f64)) as f32,
+                ]);
+                facade.colors.push(color.map(|channel| (channel * occlusion / 255.0).clamp(0.0, 1.0) as f32));
+            }
+            for corner in 1..polygon.len() as u32 - 1 {
+                facade.triangles.push([first, first + corner, first + corner + 1]);
+            }
+        }
+        true
+    }
+}
+
+fn facade_surface(facades: &mut Vec<FacadeSurface>, look: Look) -> &mut FacadeSurface {
+    let index = match facades.iter().position(|facade| facade.look == look) {
+        Some(index) => index,
+        None => {
+            facades.push(FacadeSurface {
+                look,
+                positions: Vec::new(),
+                uvs: Vec::new(),
+                colors: Vec::new(),
+                triangles: Vec::new(),
+            });
+            facades.len() - 1
+        }
+    };
+    &mut facades[index]
+}
+
+fn split_at_height(polygon: &[[f64; 3]], level: f64) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
+    let mut below = Vec::new();
+    let mut above = Vec::new();
+    for (index, &current) in polygon.iter().enumerate() {
+        let next = polygon[(index + 1) % polygon.len()];
+        if current[2] < level {
+            below.push(current);
+        } else {
+            above.push(current);
+        }
+        if (current[2] < level) != (next[2] < level) {
+            let t = (level - current[2]) / (next[2] - current[2]);
+            let crossing = [0, 1, 2].map(|axis| current[axis] + t * (next[axis] - current[axis]));
+            below.push(crossing);
+            above.push(crossing);
+        }
+    }
+    (below, above)
+}
