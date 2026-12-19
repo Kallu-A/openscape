@@ -39,16 +39,7 @@ impl Country for France {
                 .call()
         })?;
         let body: Value = serde_json::from_str(&response.body_mut().read_to_string()?)?;
-        let properties = &body["features"][0]["properties"];
-        let not_found = || format!("no French address matches \"{address}\"");
-        Ok(Place {
-            label: properties["label"]
-                .as_str()
-                .ok_or_else(not_found)?
-                .to_string(),
-            x: properties["x"].as_f64().ok_or_else(not_found)?,
-            y: properties["y"].as_f64().ok_or_else(not_found)?,
-        })
+        place_from(&body, address)
     }
 
     fn lidar(&self, area: &Area) -> crate::Result<Vec<LidarPoint>> {
@@ -69,11 +60,12 @@ impl Country for France {
     }
 
     fn aerial_photo(&self, area: &Area, meters_per_pixel: f64) -> crate::Result<RgbImage> {
-        let side = ((area.max_x - area.min_x) / meters_per_pixel)
-            .round()
-            .clamp(1.0, MAX_PHOTO_SIDE) as u32;
-        let meters_per_pixel = (area.max_x - area.min_x) / side as f64;
-        let downloaded: Vec<(Piece, RgbImage)> = pieces(side, side)
+        let pixels =
+            |meters: f64, per_pixel: f64| (meters / per_pixel).round().clamp(1.0, MAX_PHOTO_SIDE) as u32;
+        let width = pixels(area.max_x - area.min_x, meters_per_pixel);
+        let meters_per_pixel = (area.max_x - area.min_x) / width as f64;
+        let height = pixels(area.max_y - area.min_y, meters_per_pixel);
+        let downloaded: Vec<(Piece, RgbImage)> = pieces(width, height)
             .into_par_iter()
             .map(|piece| -> crate::Result<(Piece, RgbImage)> {
                 let bounds = piece.bounds(area.min_x, area.max_y, meters_per_pixel);
@@ -84,7 +76,7 @@ impl Country for France {
                 ))
             })
             .collect::<crate::Result<_>>()?;
-        let mut photo = RgbImage::new(side, side);
+        let mut photo = RgbImage::new(width, height);
         for (piece, image) in downloaded {
             imageops::replace(&mut photo, &image, piece.left as i64, piece.top as i64);
         }
@@ -105,13 +97,7 @@ impl Country for France {
                     bounds,
                     piece,
                 )?;
-                let heights = bytes
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|&value| f32::from_le_bytes(value))
-                    .collect();
-                Ok((piece, heights))
+                Ok((piece, heights_from(&bytes)))
             })
             .collect::<crate::Result<_>>()?;
         for (piece, heights) in downloaded {
@@ -137,26 +123,7 @@ impl Country for France {
         Ok(
             features("BDTOPO_V3:batiment", properties, Some(10_000), area)?
                 .iter()
-                .map(|feature| {
-                    let properties = &feature["properties"];
-                    let nature = text(&properties["nature"]);
-                    let usage = text(&properties["usage_1"]);
-                    let light = properties["construction_legere"].as_bool().unwrap_or(false);
-                    let wall_code = properties["materiaux_des_murs"]
-                        .as_str()
-                        .and_then(|code| code.chars().next());
-                    Building {
-                        rings: rings(&feature["geometry"]),
-                        kind: kind_of(&nature, &usage, light),
-                        floors: properties["nombre_d_etages"].as_f64(),
-                        height: properties["hauteur"].as_f64(),
-                        material: wall_code
-                            .and_then(|digit| digit.to_digit(10))
-                            .and_then(material_of),
-                        nature,
-                        usage,
-                    }
-                })
+                .map(building_from)
                 .collect(),
         )
     }
@@ -190,6 +157,51 @@ impl Country for France {
         })
         .collect())
     }
+}
+
+fn place_from(body: &Value, address: &str) -> crate::Result<Place> {
+    let properties = &body["features"][0]["properties"];
+    let not_found = || format!("no French address matches \"{address}\"");
+    Ok(Place {
+        label: properties["label"]
+            .as_str()
+            .ok_or_else(not_found)?
+            .to_string(),
+        x: properties["x"].as_f64().ok_or_else(not_found)?,
+        y: properties["y"].as_f64().ok_or_else(not_found)?,
+    })
+}
+
+fn building_from(feature: &Value) -> Building {
+    let properties = &feature["properties"];
+    let nature = text(&properties["nature"]);
+    let usage = text(&properties["usage_1"]);
+    let light = properties["construction_legere"]
+        .as_bool()
+        .unwrap_or(false);
+    let wall_code = properties["materiaux_des_murs"]
+        .as_str()
+        .and_then(|code| code.chars().next());
+    Building {
+        rings: rings(&feature["geometry"]),
+        kind: kind_of(&nature, &usage, light),
+        floors: properties["nombre_d_etages"].as_f64(),
+        height: properties["hauteur"].as_f64(),
+        material: wall_code
+            .and_then(|digit| digit.to_digit(10))
+            .and_then(material_of),
+        nature,
+        usage,
+    }
+}
+
+fn heights_from(bytes: &[u8]) -> Vec<f32> {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&value| f32::from_le_bytes(value))
+        .collect()
 }
 
 fn kind_of(nature: &str, usage: &str, light: bool) -> Kind {
@@ -400,6 +412,67 @@ mod tests {
             Kind::Shop
         );
         assert_eq!(kind_of("Indifférenciée", "Résidentiel", false), Kind::Home);
+    }
+
+    #[test]
+    fn a_geocoder_answer_gives_the_address_label_and_its_lambert_93_position() {
+        let body: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/ign/geocoder.json")).unwrap();
+
+        let place = place_from(&body, "place bellecour lyon").unwrap();
+
+        assert_eq!(place.label, "Place Bellecour 69002 Lyon");
+        assert_eq!([place.x, place.y], [842_369.38, 6_519_206.21]);
+    }
+
+    #[test]
+    fn an_address_the_geocoder_does_not_know_is_refused() {
+        let body = serde_json::json!({ "type": "FeatureCollection", "features": [] });
+
+        assert!(place_from(&body, "nowhere at all").is_err());
+    }
+
+    #[test]
+    fn a_bd_topo_answer_is_read_into_buildings_with_their_courtyards_floors_height_and_walls() {
+        let body: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/ign/bd_topo_buildings.json"
+        ))
+        .unwrap();
+
+        let buildings: Vec<Building> = body["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(building_from)
+            .collect();
+
+        let kinds: Vec<Kind> = buildings.iter().map(|building| building.kind).collect();
+        assert_eq!(kinds, [Kind::Home, Kind::Home, Kind::Shop]);
+        let rings: Vec<usize> = buildings
+            .iter()
+            .map(|building| building.rings.len())
+            .collect();
+        assert_eq!(rings, [2, 2, 1]);
+        assert!(buildings.iter().flat_map(|building| &building.rings).all(|ring| {
+            ring.len() >= 4
+                && ring.first() == ring.last()
+                && ring
+                    .iter()
+                    .all(|&[x, y]| (842_300.0..842_600.0).contains(&x) && (6_519_200.0..6_519_500.0).contains(&y))
+        }));
+        assert_eq!(buildings[0].floors, Some(6.0));
+        assert_eq!(buildings[0].height, Some(23.0));
+        assert_eq!(buildings[0].material, Some(Material::Stone));
+        assert_eq!(buildings[2].material, None);
+        assert_eq!(buildings[2].usage, "Commercial et services");
+    }
+
+    #[test]
+    fn a_terrain_model_answer_is_read_as_heights_in_meters() {
+        let heights = heights_from(include_bytes!("../../tests/fixtures/ign/rge_alti.bil"));
+
+        assert_eq!(heights.len(), 16);
+        assert!(heights.iter().all(|height| (167.0..168.0).contains(height)));
     }
 
     #[test]
