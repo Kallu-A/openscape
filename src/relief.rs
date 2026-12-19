@@ -6,6 +6,13 @@ use crate::scene::{Area, LidarPoint, photo_color};
 use image::{RgbImage, imageops};
 use rayon::prelude::*;
 
+pub struct Lamp {
+    pub x: f64,
+    pub y: f64,
+    pub ground: f64,
+    pub top: f64,
+}
+
 pub struct Relief {
     pub ground: Grid,
     pub top: Grid,
@@ -16,6 +23,7 @@ pub struct Relief {
     pub bridges: Grid,
     pub water: Grid,
     pub chimneys: Vec<Chimney>,
+    pub lamps: Vec<Lamp>,
     pub facade: [f64; 3],
     pub canopy: [f64; 3],
     pub building_facades: Vec<Option<[f64; 3]>>,
@@ -55,7 +63,7 @@ impl Relief {
         top.fill_holes(lowest);
         surface.fill_holes(lowest);
         let building_cells = building_grid(buildings, area);
-        clear_poles(&mut surface, &building_cells, area);
+        let lamps = clear_poles(&mut surface, &building_cells, area);
         cut_to_outlines(&mut surface, &building_cells);
         let chimneys = roofs::flatten(&mut surface, &building_cells, buildings.len());
         let lean = estimate_lean(&top, &ground, photo, area);
@@ -69,6 +77,7 @@ impl Relief {
             bridges,
             water: Grid::new(area, 0.5),
             chimneys,
+            lamps,
             facade: [200.0, 188.0, 168.0],
             canopy: [80.0, 105.0, 65.0],
             building_facades: vec![None; buildings.len()],
@@ -211,29 +220,46 @@ fn building_grid(buildings: &[Building], area: &Area) -> Grid {
     grid
 }
 
-fn clear_poles(surface: &mut Grid, buildings: &Grid, area: &Area) {
+fn clear_poles(surface: &mut Grid, buildings: &Grid, area: &Area) -> Vec<Lamp> {
     let step = surface.cell_size();
-    let around = |grid: &Grid, x: f64, y: f64, pick: fn(f64, f64) -> f64| {
-        (-1..=1)
-            .flat_map(|i| (-1..=1).map(move |j| (i as f64 * step, j as f64 * step)))
-            .map(|(dx, dy)| grid.at(x + dx, y + dy))
+    let lines = [(1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, -1.0), (2.0, 1.0), (1.0, 2.0), (2.0, -1.0), (1.0, -2.0)];
+    let along = |grid: &Grid, x: f64, y: f64, (dx, dy): (f64, f64), pick: fn(f64, f64) -> f64| {
+        [-1.0, 0.0, 1.0]
+            .iter()
+            .map(|reach| grid.at(x + reach * dx * step, y + reach * dy * step))
             .fold(f64::NAN, pick)
     };
     let cells: Vec<(f64, f64)> = surface.cell_centers().collect();
-    let lows: Vec<f64> = cells.par_iter().map(|&(x, y)| around(surface, x, y, f64::min)).collect();
-    let mut eroded = Grid::new(area, step);
-    for (&(x, y), low) in cells.iter().zip(lows) {
-        eroded.set(x, y, low);
+    let mut kept = vec![f64::NEG_INFINITY; cells.len()];
+    for line in lines {
+        let lows: Vec<f64> = cells.par_iter().map(|&(x, y)| along(surface, x, y, line, f64::min)).collect();
+        let mut eroded = Grid::new(area, step);
+        for (&(x, y), low) in cells.iter().zip(lows) {
+            eroded.set(x, y, low);
+        }
+        let opened: Vec<f64> = cells.par_iter().map(|&(x, y)| along(&eroded, x, y, line, f64::max)).collect();
+        for (best, value) in kept.iter_mut().zip(opened) {
+            *best = best.max(value);
+        }
     }
-    let shaved: Vec<(f64, f64, f64)> = cells
-        .par_iter()
-        .filter(|&&(x, y)| buildings.at(x, y).is_nan())
-        .map(|&(x, y)| (x, y, around(&eroded, x, y, f64::max)))
-        .filter(|&(x, y, opened)| opened < surface.at(x, y))
-        .collect();
-    for (x, y, opened) in shaved {
-        surface.set(x, y, opened);
+    let mut poles = Vec::new();
+    for (&(x, y), opened) in cells.iter().zip(kept) {
+        let z = surface.at(x, y);
+        if buildings.at(x, y).is_nan() && opened < z {
+            surface.set(x, y, opened);
+            if (3.0..14.0).contains(&(z - opened)) {
+                poles.push(Lamp { x, y, ground: opened, top: z });
+            }
+        }
     }
+    poles.sort_by(|a, b| (b.top - b.ground).total_cmp(&(a.top - a.ground)));
+    let mut lamps: Vec<Lamp> = Vec::new();
+    for pole in poles {
+        if lamps.iter().all(|lamp| (lamp.x - pole.x).hypot(lamp.y - pole.y) > 3.0) {
+            lamps.push(pole);
+        }
+    }
+    lamps
 }
 
 fn cut_to_outlines(surface: &mut Grid, buildings: &Grid) {
@@ -424,7 +450,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lamp_post_vanishes_from_the_surface_while_a_kiosk_stays() {
+    fn a_lamp_post_vanishes_from_the_surface_while_a_kiosk_and_a_thin_garden_wall_stay() {
         let area = Area::around(0.0, 0.0, 10.0);
         let photo = RgbImage::from_pixel(100, 100, Rgb([128, 128, 128]));
         let mut points = Vec::new();
@@ -433,7 +459,14 @@ mod tests {
                 let x = -10.0 + (i as f64 + 0.5) * 0.25;
                 let y = -10.0 + (j as f64 + 0.5) * 0.25;
                 let kiosk = (x - 4.0).abs() < 1.5 && (y - 4.0).abs() < 1.5;
-                let (z, class) = if kiosk { (3.0, 6) } else { (0.0, 2) };
+                let garden_wall = (y - 3.125).abs() < 0.01 && x > -8.0 && x < 2.0;
+                let (z, class) = if kiosk {
+                    (3.0, 6)
+                } else if garden_wall {
+                    (0.8, 64)
+                } else {
+                    (0.0, 2)
+                };
                 points.push(LidarPoint { position: [x, y, z], class });
             }
         }
@@ -443,6 +476,9 @@ mod tests {
 
         assert!(relief.surface.at(-4.1, -4.1) < 0.1);
         assert!((relief.surface.at(4.0, 4.0) - 3.0).abs() < 0.01);
+        assert!((relief.surface.at(-3.0, 3.1) - 0.8).abs() < 0.01);
+        assert_eq!(relief.lamps.len(), 1);
+        assert!((relief.lamps[0].top - 8.0).abs() < 0.01 && relief.lamps[0].x < -3.5);
     }
 
     #[test]

@@ -2,14 +2,16 @@ use crate::facades::{Look, Material, Openings, Style};
 use crate::geoplateforme::Building;
 use crate::grid::Grid;
 use crate::outlines::Outlines;
-use crate::relief::{Relief, median};
+use crate::relief::{Lamp, Relief, median};
 use crate::roofs::Chimney;
 use crate::scene::{Area, photo_color, sunlight};
 use crate::trees::{self, Tree};
 use image::RgbImage;
 use rayon::prelude::*;
+use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
 
+#[derive(Default)]
 pub struct Mesh {
     pub ground_positions: Vec<[f32; 3]>,
     pub ground_uvs: Vec<[f32; 2]>,
@@ -20,28 +22,200 @@ pub struct Mesh {
     pub painted_triangles: Vec<[u32; 3]>,
     pub facades: Vec<FacadeSurface>,
     pub footprints: Vec<Footprint>,
+    pub lamps: Vec<[f32; 3]>,
+    pub lamp_heads: Vec<u32>,
+    pub crowns: Vec<Crown>,
+    pub horizon: Option<Horizon>,
+    pub origin: [f64; 3],
     pub night: bool,
+    pub winter: bool,
 }
 
+#[derive(Clone)]
 pub struct Footprint {
     pub ring: Vec<[f32; 2]>,
+    pub base: f32,
+    pub top: f32,
     pub nature: String,
     pub usage: String,
     pub floors: Option<f64>,
     pub height: Option<f64>,
 }
 
+pub struct Crown {
+    pub first: u32,
+    pub end: u32,
+    pub conifer: bool,
+}
+
+pub struct Horizon {
+    pub photo: RgbImage,
+    pub positions: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub colors: Vec<[f32; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+const LAMP_REACH: f32 = 9.0;
+const LAMP_HEAD_VERTICES: u32 = 24;
+
 impl Mesh {
     pub fn turn_to_night(&mut self) {
         self.night = true;
-        for color in &mut self.ground_colors {
+        let mut nearby: HashMap<(i32, i32), Vec<[f32; 3]>> = HashMap::new();
+        for &lamp in &self.lamps {
+            let bucket = ((lamp[0] / LAMP_REACH).floor() as i32, (lamp[1] / LAMP_REACH).floor() as i32);
+            nearby.entry(bucket).or_default().push(lamp);
+        }
+        for (color, position) in self.ground_colors.iter_mut().zip(&self.ground_positions) {
             let [red, green, blue] = *color;
-            *color = [red * 0.62, green * 0.64, blue * 0.74];
+            let dusk = [red * 0.62, green * 0.64, blue * 0.74];
+            let (column, row) = ((position[0] / LAMP_REACH).floor() as i32, (position[1] / LAMP_REACH).floor() as i32);
+            let glow = (-1..=1)
+                .flat_map(|i| (-1..=1).map(move |j| (column + i, row + j)))
+                .filter_map(|bucket| nearby.get(&bucket))
+                .flatten()
+                .map(|lamp| {
+                    let distance = (lamp[0] - position[0]).hypot(lamp[1] - position[1]);
+                    (1.0 - distance / LAMP_REACH).max(0.0).powi(2)
+                })
+                .fold(0.0_f32, f32::max);
+            let warm = [1.0, 0.85, 0.6];
+            *color = [0, 1, 2].map(|k| dusk[k] + glow * (warm[k] - dusk[k]).max(0.0));
         }
         for color in &mut self.painted_colors {
             *color = color.map(|channel| channel * 0.55);
         }
+        for &first in &self.lamp_heads {
+            for color in &mut self.painted_colors[first as usize..(first + LAMP_HEAD_VERTICES) as usize] {
+                *color = [1.0, 0.88, 0.62];
+            }
+        }
+        if let Some(horizon) = &mut self.horizon {
+            for color in &mut horizon.colors {
+                *color = color.map(|channel| channel * 0.45);
+            }
+        }
     }
+
+    pub fn split(&self, size: f32) -> Vec<([i32; 2], Mesh)> {
+        let key = |[east, north, _]: [f32; 3]| [(east / size).floor() as i32, (north / size).floor() as i32];
+        let mut tiles: BTreeMap<[i32; 2], Mesh> = BTreeMap::new();
+        let blank = || Mesh { origin: self.origin, night: self.night, winter: self.winter, ..Mesh::default() };
+
+        for (place, (vertices, triangles)) in share_out(&self.ground_triangles, &self.ground_positions, key) {
+            let tile = tiles.entry(place).or_insert_with(blank);
+            tile.ground_positions = vertices.iter().map(|&vertex| self.ground_positions[vertex]).collect();
+            tile.ground_uvs = vertices.iter().map(|&vertex| self.ground_uvs[vertex]).collect();
+            tile.ground_colors = vertices.iter().map(|&vertex| self.ground_colors[vertex]).collect();
+            tile.ground_triangles = triangles;
+        }
+        for (place, (vertices, triangles)) in share_out(&self.painted_triangles, &self.painted_positions, key) {
+            let tile = tiles.entry(place).or_insert_with(blank);
+            tile.painted_positions = vertices.iter().map(|&vertex| self.painted_positions[vertex]).collect();
+            tile.painted_colors = vertices.iter().map(|&vertex| self.painted_colors[vertex]).collect();
+            tile.painted_triangles = triangles;
+        }
+        for facade in &self.facades {
+            for (place, (vertices, triangles)) in share_out(&facade.triangles, &facade.positions, key) {
+                tiles.entry(place).or_insert_with(blank).facades.push(FacadeSurface {
+                    look: facade.look,
+                    positions: vertices.iter().map(|&vertex| facade.positions[vertex]).collect(),
+                    uvs: vertices.iter().map(|&vertex| facade.uvs[vertex]).collect(),
+                    colors: vertices.iter().map(|&vertex| facade.colors[vertex]).collect(),
+                    triangles,
+                });
+            }
+        }
+        for footprint in &self.footprints {
+            let count = footprint.ring.len().max(1) as f32;
+            let east = footprint.ring.iter().map(|point| point[0]).sum::<f32>() / count;
+            let north = footprint.ring.iter().map(|point| point[1]).sum::<f32>() / count;
+            if let Some(tile) = tiles.get_mut(&key([east, north, 0.0])) {
+                tile.footprints.push(footprint.clone());
+            }
+        }
+        tiles.into_iter().collect()
+    }
+
+    pub fn turn_to_winter(&mut self) {
+        self.winter = true;
+        let snow = [0.93, 0.95, 0.98];
+        for crown in &self.crowns {
+            let range = crown.first as usize..crown.end as usize;
+            let heights = self.painted_positions[range.clone()].iter().map(|position| position[2]);
+            let low = heights.clone().fold(f32::INFINITY, f32::min);
+            let high = heights.fold(f32::NEG_INFINITY, f32::max);
+            for index in range {
+                let share = (self.painted_positions[index][2] - low) / (high - low).max(0.01);
+                let bare = if crown.conifer {
+                    self.painted_colors[index].map(|channel| channel * 0.85)
+                } else {
+                    [0.42, 0.38, 0.35].map(|channel| channel * (0.6 + 0.4 * share))
+                };
+                let snowed = ((share - 0.5) / 0.5).clamp(0.0, 1.0) * if crown.conifer { 0.7 } else { 0.85 };
+                self.painted_colors[index] = [0, 1, 2].map(|k| bare[k] + snowed * (snow[k] - bare[k]));
+            }
+        }
+    }
+}
+
+fn share_out(
+    triangles: &[[u32; 3]],
+    positions: &[[f32; 3]],
+    key: impl Fn([f32; 3]) -> [i32; 2],
+) -> BTreeMap<[i32; 2], (Vec<usize>, Vec<[u32; 3]>)> {
+    let mut shares: BTreeMap<[i32; 2], (Vec<usize>, Vec<[u32; 3]>, HashMap<u32, u32>)> = BTreeMap::new();
+    for triangle in triangles {
+        let corners = triangle.map(|vertex| positions[vertex as usize]);
+        let center = [0, 1, 2].map(|k| corners.iter().map(|corner| corner[k]).sum::<f32>() / 3.0);
+        let (vertices, renumbered_triangles, renumbered) = shares.entry(key(center)).or_default();
+        let renumbered_triangle = triangle.map(|vertex| {
+            *renumbered.entry(vertex).or_insert_with(|| {
+                vertices.push(vertex as usize);
+                vertices.len() as u32 - 1
+            })
+        });
+        renumbered_triangles.push(renumbered_triangle);
+    }
+    shares.into_iter().map(|(place, (vertices, triangles, _))| (place, (vertices, triangles))).collect()
+}
+
+pub fn horizon(wide: &Area, terrain: &Grid, photo: RgbImage, scene: &Area, origin: [f64; 3]) -> Horizon {
+    let cell = terrain.cell_size();
+    let (columns, rows) = (terrain.columns(), terrain.rows());
+    let centers: Vec<(f64, f64)> = terrain.cell_centers().collect();
+    let positions: Vec<[f32; 3]> = centers.iter().map(|&(x, y)| local([x, y, terrain.at(x, y) - 0.5], origin)).collect();
+    let uvs = centers
+        .iter()
+        .map(|&(x, y)| {
+            [
+                ((x - wide.min_x) / (wide.max_x - wide.min_x)) as f32,
+                ((wide.max_y - y) / (wide.max_y - wide.min_y)) as f32,
+            ]
+        })
+        .collect();
+    let mut triangles = Vec::new();
+    for row in 0..rows - 1 {
+        for column in 0..columns - 1 {
+            let (x, y) = centers[row * columns + column];
+            let (middle_x, middle_y) = (x + cell / 2.0, y + cell / 2.0);
+            let in_scene = middle_x > scene.min_x && middle_x < scene.max_x && middle_y > scene.min_y && middle_y < scene.max_y;
+            if in_scene {
+                continue;
+            }
+            let [a, b, c, d] = [
+                row * columns + column,
+                row * columns + column + 1,
+                (row + 1) * columns + column + 1,
+                (row + 1) * columns + column,
+            ]
+            .map(|index| index as u32);
+            triangles.push([a, b, c]);
+            triangles.push([a, c, d]);
+        }
+    }
+    Horizon { photo, colors: vec![[1.0; 3]; positions.len()], positions, uvs, triangles }
 }
 
 pub struct FacadeSurface {
@@ -101,28 +275,40 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
         })
         .collect();
 
+    let mut tops = vec![f64::NEG_INFINITY; buildings.len()];
+    for (x, y) in relief.buildings.cell_centers() {
+        let building = relief.buildings.at(x, y);
+        if !building.is_nan() {
+            tops[building as usize] = tops[building as usize].max(surface.at(x, y));
+        }
+    }
+
     let mut mesh = Mesh {
         ground_positions,
         ground_uvs,
         ground_colors,
-        ground_triangles: Vec::new(),
-        painted_positions: Vec::new(),
-        painted_colors: Vec::new(),
-        painted_triangles: Vec::new(),
-        facades: Vec::new(),
         footprints: buildings
             .iter()
-            .map(|building| Footprint {
-                ring: building.rings.first().map_or_else(Vec::new, |ring| {
-                    ring.iter().map(|&[x, y]| [(x - origin[0]) as f32, (y - origin[1]) as f32]).collect()
-                }),
-                nature: building.nature.clone(),
-                usage: building.usage.clone(),
-                floors: building.floors,
-                height: building.height,
+            .enumerate()
+            .map(|(index, building)| {
+                let base = if bases[index].is_finite() { bases[index] } else { relief.lowest };
+                let top = if tops[index].is_finite() { tops[index] } else { base + building.height.unwrap_or(6.0) };
+                Footprint {
+                    ring: building.rings.first().map_or_else(Vec::new, |ring| {
+                        ring.iter().map(|&[x, y]| [(x - origin[0]) as f32, (y - origin[1]) as f32]).collect()
+                    }),
+                    base: (base - origin[2]) as f32,
+                    top: (top - origin[2]) as f32,
+                    nature: building.nature.clone(),
+                    usage: building.usage.clone(),
+                    floors: building.floors,
+                    height: building.height,
+                }
             })
             .collect(),
-        night: false,
+        lamps: relief.lamps.iter().map(|lamp| local([lamp.x, lamp.y, lamp.ground], origin)).collect(),
+        origin,
+        ..Mesh::default()
     };
     let mut ground_cells = vec![false; (columns - 1) * (surface.rows() - 1)];
     for row in 0..surface.rows() - 1 {
@@ -229,12 +415,31 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
         }
     }
 
+    let step = surface.cell_size();
+    let [first_x, first_y, _] = corners[0];
+    let mut near_lamp = vec![false; ground_cells.len()];
+    let reach = ((LAMP_REACH as f64 + 1.0) / step).ceil() as i64;
+    for lamp in &relief.lamps {
+        let column = ((lamp.x - first_x) / step).floor() as i64;
+        let row = ((lamp.y - first_y) / step).floor() as i64;
+        for c in column - reach..=column + reach {
+            for r in row - reach..=row + reach {
+                if c >= 0 && r >= 0 && (c as usize) < columns - 1 && (r as usize) < surface.rows() - 1 {
+                    near_lamp[r as usize * (columns - 1) + c as usize] = true;
+                }
+            }
+        }
+    }
+
     add_plinth(&mut mesh, columns, surface.rows());
-    merge_flat_ground(&mut mesh, columns, surface.rows(), &ground_cells);
+    merge_flat_ground(&mut mesh, columns, surface.rows(), &ground_cells, &near_lamp);
     drop_unused_ground_vertices(&mut mesh);
 
     for chimney in &relief.chimneys {
         add_chimney(&mut mesh, chimney, origin);
+    }
+    for lamp in &relief.lamps {
+        add_lamp(&mut mesh, lamp, origin);
     }
 
     for tree in trees::find(relief) {
@@ -275,7 +480,7 @@ fn paint(mesh: &mut Mesh, position: [f32; 3], color: [f64; 3]) {
     mesh.painted_colors.push(color.map(|channel| (channel / 255.0).clamp(0.0, 1.0) as f32));
 }
 
-fn merge_flat_ground(mesh: &mut Mesh, columns: usize, rows: usize, ground_cells: &[bool]) {
+fn merge_flat_ground(mesh: &mut Mesh, columns: usize, rows: usize, ground_cells: &[bool], keep_fine: &[bool]) {
     let (cell_columns, cell_rows) = (columns - 1, rows - 1);
     let vertex = |column: usize, row: usize| row * columns + column;
     let tolerance = [1e-3, 1e-3, 1e-3, 1e-5, 1e-5, 2e-3, 2e-3, 2e-3];
@@ -308,6 +513,7 @@ fn merge_flat_ground(mesh: &mut Mesh, columns: usize, rows: usize, ground_cells:
             };
             let flat = |c: usize, r: usize| {
                 ground_cells[r * cell_columns + c]
+                    && !keep_fine[r * cell_columns + c]
                     && !taken[r * cell_columns + c]
                     && fits(c, r)
                     && fits(c + 1, r)
@@ -447,6 +653,47 @@ fn add_plinth(mesh: &mut Mesh, columns: usize, rows: usize) {
     mesh.painted_triangles.push([corners[0], corners[3], corners[2]]);
 }
 
+fn add_lamp(mesh: &mut Mesh, lamp: &Lamp, origin: [f64; 3]) {
+    let pole = 0.08;
+    let first = mesh.painted_positions.len() as u32;
+    for z in [lamp.ground, lamp.top - 0.2] {
+        for side in 0..6 {
+            let azimuth = side as f64 * PI / 3.0;
+            let outward = [azimuth.cos(), azimuth.sin()];
+            let position = [lamp.x + pole * outward[0], lamp.y + pole * outward[1], z];
+            paint(mesh, local(position, origin), [60.0, 62.0, 66.0].map(|channel| channel * sunlight(Some(outward))));
+        }
+    }
+    for side in 0..6 {
+        let next = (side + 1) % 6;
+        mesh.painted_triangles.push([first + side, first + next, first + 6 + next]);
+        mesh.painted_triangles.push([first + side, first + 6 + next, first + 6 + side]);
+    }
+    mesh.lamp_heads.push(mesh.painted_positions.len() as u32);
+    add_box(mesh, [lamp.x - 0.22, lamp.y - 0.22, lamp.top - 0.25], [lamp.x + 0.22, lamp.y + 0.22, lamp.top], [205.0, 205.0, 195.0], origin);
+}
+
+fn add_box(mesh: &mut Mesh, low: [f64; 3], high: [f64; 3], color: [f64; 3], origin: [f64; 3]) {
+    let [west, south, bottom] = low;
+    let [east, north, top] = high;
+    let faces = [
+        ([[west, south, bottom], [east, south, bottom], [east, south, top], [west, south, top]], Some([0.0, -1.0])),
+        ([[east, south, bottom], [east, north, bottom], [east, north, top], [east, south, top]], Some([1.0, 0.0])),
+        ([[east, north, bottom], [west, north, bottom], [west, north, top], [east, north, top]], Some([0.0, 1.0])),
+        ([[west, north, bottom], [west, south, bottom], [west, south, top], [west, north, top]], Some([-1.0, 0.0])),
+        ([[west, south, top], [east, south, top], [east, north, top], [west, north, top]], None),
+        ([[west, south, bottom], [west, north, bottom], [east, north, bottom], [east, south, bottom]], None),
+    ];
+    for (corners, outward) in faces {
+        let first = mesh.painted_positions.len() as u32;
+        for corner in corners {
+            paint(mesh, local(corner, origin), color.map(|channel| channel * sunlight(outward)));
+        }
+        mesh.painted_triangles.push([first, first + 1, first + 2]);
+        mesh.painted_triangles.push([first, first + 2, first + 3]);
+    }
+}
+
 fn add_chimney(mesh: &mut Mesh, chimney: &Chimney, origin: [f64; 3]) {
     let [west, south] = chimney.low;
     let [east, north] = chimney.high;
@@ -507,9 +754,12 @@ fn add_tree(mesh: &mut Mesh, tree: &Tree, crown_color: [f64; 3], origin: [f64; 3
             mesh.painted_triangles.push([first, first + 1 + segment, first + 1 + next]);
             mesh.painted_triangles.push([first + 1 + segments, first + 1 + next, first + 1 + segment]);
         }
+        let end = mesh.painted_positions.len() as u32;
+        mesh.crowns.push(Crown { first, end, conifer: true });
         add_trunk(mesh, tree, skirt, origin);
         return;
     }
+    let first = mesh.painted_positions.len() as u32;
 
     let chance = ((tree.x * 12.9898 + tree.y * 78.233).sin() * 43758.5453).fract().abs();
     let side_lobes = if radius < 2.0 || chance < 0.4 {
@@ -534,6 +784,8 @@ fn add_tree(mesh: &mut Mesh, tree: &Tree, crown_color: [f64; 3], origin: [f64; 3
             add_crown_lobe(mesh, center, 0.6 * radius, 0.75 * depth, crown_color.map(|channel| channel * shade), origin);
         }
     }
+    let end = mesh.painted_positions.len() as u32;
+    mesh.crowns.push(Crown { first, end, conifer: false });
 
     add_trunk(mesh, tree, crown_bottom, origin);
 }
@@ -605,6 +857,79 @@ mod tests {
 
     fn walls(mesh: &Mesh) -> Vec<[f32; 3]> {
         mesh.facades.iter().flat_map(|facade| facade.positions.iter().copied()).collect()
+    }
+
+    #[test]
+    fn a_scene_cut_into_tiles_keeps_every_triangle_once_and_each_building_in_its_own_tile() {
+        let mesh = Mesh {
+            ground_positions: vec![[10.0, 10.0, 0.0], [20.0, 10.0, 0.0], [10.0, 20.0, 0.0], [310.0, 10.0, 0.0], [320.0, 10.0, 0.0], [310.0, 20.0, 0.0]],
+            ground_uvs: vec![[0.0, 0.0]; 6],
+            ground_colors: vec![[1.0; 3]; 6],
+            ground_triangles: vec![[0, 1, 2], [3, 4, 5]],
+            footprints: vec![Footprint {
+                ring: vec![[300.0, 0.0], [330.0, 0.0], [330.0, 30.0], [300.0, 30.0]],
+                base: 0.0,
+                top: 10.0,
+                nature: String::new(),
+                usage: String::new(),
+                floors: None,
+                height: None,
+            }],
+            night: true,
+            ..Mesh::default()
+        };
+
+        let tiles = mesh.split(200.0);
+
+        assert_eq!(tiles.len(), 2);
+        assert!(tiles.iter().all(|(_, tile)| tile.ground_triangles.len() == 1 && tile.ground_positions.len() == 3 && tile.night));
+        assert_eq!(tiles.iter().map(|(_, tile)| tile.footprints.len()).collect::<Vec<_>>(), vec![0, 1]);
+    }
+
+    #[test]
+    fn at_night_the_street_under_a_lamp_post_is_lit_and_further_away_it_stays_dark() {
+        let mut mesh = Mesh {
+            ground_positions: vec![[1.0, 0.0, 0.0], [30.0, 0.0, 0.0]],
+            ground_colors: vec![[1.0; 3]; 2],
+            lamps: vec![[0.0, 0.0, 0.0]],
+            ..Mesh::default()
+        };
+
+        mesh.turn_to_night();
+
+        assert!(mesh.ground_colors[0][0] > 0.85);
+        assert!(mesh.ground_colors[1][0] < 0.65);
+    }
+
+    #[test]
+    fn in_winter_tree_tops_turn_white_and_their_lower_crown_stays_darker() {
+        let mut mesh = Mesh {
+            painted_positions: vec![[0.0, 0.0, 4.0], [0.0, 0.0, 8.0], [0.0, 0.0, 12.0]],
+            painted_colors: vec![[0.3, 0.5, 0.25]; 3],
+            crowns: vec![Crown { first: 0, end: 3, conifer: false }],
+            ..Mesh::default()
+        };
+
+        mesh.turn_to_winter();
+
+        assert!(mesh.painted_colors[2].iter().all(|&channel| channel > 0.8));
+        assert!(mesh.painted_colors[0][0] < 0.4);
+    }
+
+    #[test]
+    fn the_landscape_around_leaves_a_hole_where_the_detailed_scene_stands() {
+        let wide = Area::around(0.0, 0.0, 1000.0);
+        let mut terrain = Grid::new(&wide, 100.0);
+        terrain.fill_holes(150.0);
+        let scene = Area::around(0.0, 0.0, 200.0);
+
+        let horizon = horizon(&wide, &terrain, RgbImage::new(2, 2), &scene, [0.0, 0.0, 100.0]);
+
+        let full = (terrain.columns() - 1) * (terrain.rows() - 1) * 2;
+        assert!(horizon.triangles.len() < full);
+        assert!(horizon.triangles.iter().flatten().all(|&vertex| (horizon.positions[vertex as usize][2] - 49.5).abs() < 0.01));
+        let in_hole = |[east, north, _]: [f32; 3]| east.abs() < 150.0 && north.abs() < 150.0;
+        assert!(horizon.triangles.iter().all(|triangle| !triangle.iter().all(|&vertex| in_hole(horizon.positions[vertex as usize]))));
     }
 
     #[test]

@@ -7,10 +7,14 @@
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #111; color: #eee; font: 14px/1.45 system-ui, sans-serif; }
   canvas { display: block; }
-  #panel { position: fixed; top: 12px; left: 12px; width: 290px; padding: 12px 14px; border-radius: 8px; background: rgba(18, 20, 26, 0.82); backdrop-filter: blur(6px); }
+  #panel { position: fixed; top: 12px; left: 12px; width: 300px; padding: 12px 14px; border-radius: 8px; background: rgba(18, 20, 26, 0.84); backdrop-filter: blur(6px); }
   #panel h1 { margin: 0 0 10px; font-size: 15px; }
   .button, button { display: inline-block; margin: 0 6px 6px 0; padding: 5px 10px; border: 1px solid #556; border-radius: 5px; background: #2a2e38; color: #eee; font: inherit; cursor: pointer; }
   button:disabled { opacity: 0.4; cursor: default; }
+  button.active { background: #4a5a7a; border-color: #8aa; }
+  #search { display: flex; gap: 6px; margin: 4px 0 6px; }
+  #search input { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid #556; border-radius: 5px; background: #1b1e26; color: #eee; font: inherit; }
+  #search button { margin: 0; }
   #status { margin: 6px 0 0; color: #bbc; }
   #help { margin: 8px 0 0; color: #99a; font-size: 12px; }
   #info { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 10px 0 0; padding-top: 8px; border-top: 1px solid #445; }
@@ -24,15 +28,22 @@
 <body>
 <div id="panel">
   <h1>lidar-scene viewer</h1>
-  <label class="button">Open a .glb<input id="file" type="file" accept=".glb" hidden></label>
+  <label class="button">Open a .glb<input id="file" type="file" accept=".glb,.json" multiple hidden></label>
+  <label class="button">Open a folder<input id="folder" type="file" webkitdirectory hidden></label>
+  <form id="search">
+    <input id="address" placeholder="Go to an address" disabled>
+    <button id="go" disabled>Go</button>
+  </form>
   <button id="sky" disabled>Night sky</button>
   <button id="walk" disabled>Walk (F)</button>
-  <p id="status">Drop a GLB made by lidar-scene anywhere, or open one.</p>
+  <button id="measure" disabled>Measure (M)</button>
+  <p id="status">Drop a GLB made by lidar-scene, or a tiles folder with its scene.json, anywhere.</p>
   <p id="help" hidden>Drag to turn, scroll to zoom, right-drag to pan, click a building for its details.
-    Walk: W A S D or arrows, Shift to run, the mouse to look around, Esc to stop.</p>
+    Walk: W A S D or arrows, Shift to run, the mouse to look around, Esc to stop.
+    Measure: click two points.</p>
   <dl id="info"></dl>
 </div>
-<div id="drop">Drop the .glb</div>
+<div id="drop">Drop the .glb or the tiles folder</div>
 
 <script type="importmap">
 {
@@ -57,19 +68,16 @@ THREE.Mesh.prototype.raycast = acceleratedRaycast;
 const EYE_HEIGHT = 1.7;
 const WALK_FIELD_OF_VIEW = 70;
 const ORBIT_FIELD_OF_VIEW = 55;
+const PARALLEL_TILES = 3;
 const ATMOSPHERES = {
-  day: { top: '#5b8fd1', horizon: '#dce6ef', fog: '#cfdbe6', button: 'Night sky' },
-  night: { top: '#0a1226', horizon: '#2c3852', fog: '#222b40', button: 'Day sky' },
+  day: { top: '#5b8fd1', horizon: '#dce6ef', fog: '#cfdbe6' },
+  winter: { top: '#8fa6bf', horizon: '#e8edf2', fog: '#dde4ec' },
+  night: { top: '#0a1226', horizon: '#2c3852', fog: '#222b40' },
 };
 
-const panel = {
-  file: document.getElementById('file'),
-  sky: document.getElementById('sky'),
-  walk: document.getElementById('walk'),
-  status: document.getElementById('status'),
-  help: document.getElementById('help'),
-  info: document.getElementById('info'),
-};
+const panel = Object.fromEntries(
+  ['file', 'folder', 'address', 'go', 'search', 'sky', 'walk', 'measure', 'status', 'help', 'info'].map((id) => [id, document.getElementById(id)]),
+);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -78,7 +86,7 @@ document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0xcfdbe6, 300, 1500);
-const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.3, 30000);
+const camera = new THREE.PerspectiveCamera(ORBIT_FIELD_OF_VIEW, window.innerWidth / window.innerHeight, 0.3, 30000);
 camera.position.set(150, 120, 150);
 
 const orbit = new OrbitControls(camera, renderer.domElement);
@@ -88,7 +96,7 @@ const walker = new PointerLockControls(camera, document.body);
 
 const skyColors = { top: { value: new THREE.Color() }, horizon: { value: new THREE.Color() } };
 const sky = new THREE.Mesh(
-  new THREE.SphereGeometry(10000, 32, 16),
+  new THREE.SphereGeometry(20000, 32, 16),
   new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -114,6 +122,18 @@ const sky = new THREE.Mesh(
 sky.renderOrder = -1;
 scene.add(sky);
 
+const world = new THREE.Group();
+scene.add(world);
+let buildings = [];
+let info = { origin: null, night: false, winter: false };
+let hasHorizon = false;
+let framed = false;
+let triangles = 0;
+let loadedTiles = 0;
+let totalTiles = 0;
+let fileName = '';
+let fileBytes = 0;
+
 let atmosphere = 'day';
 function setAtmosphere(name) {
   atmosphere = name;
@@ -121,88 +141,215 @@ function setAtmosphere(name) {
   skyColors.top.value.set(colors.top);
   skyColors.horizon.value.set(colors.horizon);
   scene.fog.color.set(colors.fog);
-  panel.sky.textContent = colors.button;
+  panel.sky.textContent = name === 'night' ? 'Day sky' : 'Night sky';
 }
 setAtmosphere('day');
 
-let model = null;
-let buildings = [];
-let outline = null;
-const loader = new GLTFLoader();
-
-function load(url, name, bytes) {
-  panel.status.textContent = `Loading ${name}...`;
-  loader.load(
-    url,
-    (gltf) => show(gltf, name, bytes),
-    undefined,
-    (error) => { panel.status.textContent = `Could not read ${name}: ${error.message}`; },
-  );
+function daylight() {
+  return info.winter ? 'winter' : 'day';
 }
 
-function show(gltf, name, bytes) {
-  if (model) {
-    scene.remove(model);
-    model.traverse((object) => {
-      object.geometry?.disposeBoundsTree();
+function reset() {
+  for (const child of [...world.children]) {
+    world.remove(child);
+    child.traverse((object) => {
+      object.geometry?.disposeBoundsTree?.();
       object.geometry?.dispose();
     });
   }
   clearSelection();
-  model = gltf.scene;
-  scene.add(model);
-  buildings = (model.userData.buildings ?? []).map((building) => {
+  clearMeasure();
+  buildings = [];
+  info = { origin: null, night: false, winter: false };
+  hasHorizon = false;
+  framed = false;
+  triangles = 0;
+  loadedTiles = 0;
+  totalTiles = 0;
+}
+
+function takeInfo(source) {
+  info = {
+    origin: source.origin ?? info.origin,
+    night: source.night ?? info.night,
+    winter: source.winter ?? info.winter,
+  };
+  setAtmosphere(info.night ? 'night' : daylight());
+}
+
+function fitFog() {
+  const box = new THREE.Box3().setFromObject(world);
+  const size = box.getSize(new THREE.Vector3());
+  if (hasHorizon) {
+    scene.fog.far = Math.max(size.x, size.z) * 0.5;
+    scene.fog.near = scene.fog.far * 0.25;
+  } else {
+    const diagonal = size.length();
+    scene.fog.near = diagonal * 0.5;
+    scene.fog.far = diagonal * 2.5;
+  }
+}
+
+function frame(content) {
+  const box = new THREE.Box3().setFromObject(content);
+  const center = box.getCenter(new THREE.Vector3());
+  const size = Math.max(box.getSize(new THREE.Vector3()).length(), 60);
+  orbit.target.copy(center);
+  camera.position.copy(center).add(new THREE.Vector3(size * 0.35, size * 0.3, size * 0.35));
+  orbit.update();
+  framed = true;
+}
+
+function showStatus() {
+  const tiles = totalTiles ? `, ${loadedTiles}/${totalTiles} tiles` : '';
+  const weight = fileBytes ? `, ${(fileBytes / 1e6).toFixed(1)} MB` : '';
+  panel.status.textContent = `${fileName}: ${(triangles / 1e6).toFixed(2)} M triangles, ${buildings.length} buildings${tiles}${weight}`;
+}
+
+function enableControls() {
+  for (const control of [panel.sky, panel.walk, panel.measure, panel.address, panel.go]) control.disabled = false;
+  panel.help.hidden = false;
+}
+
+const loader = new GLTFLoader();
+function loadGltf(url) {
+  return new Promise((resolve, reject) => loader.load(url, resolve, undefined, reject));
+}
+
+function add(gltf, { landscape = false } = {}) {
+  const content = gltf.scene;
+  content.traverse((object) => {
+    if (!object.isMesh) return;
+    object.geometry.computeBoundsTree();
+    triangles += (object.geometry.index?.count ?? object.geometry.attributes.position.count) / 3;
+  });
+  world.add(content);
+  for (const building of content.userData.buildings ?? []) {
     const easts = building.ring.map(([east]) => east);
     const norths = building.ring.map(([, north]) => north);
-    return {
+    buildings.push({
       ...building,
       west: Math.min(...easts),
       east: Math.max(...easts),
       south: Math.min(...norths),
       north: Math.max(...norths),
-    };
-  });
-  setAtmosphere(model.userData.night ? 'night' : 'day');
-  model.traverse((object) => {
-    if (object.isMesh) object.geometry.computeBoundsTree();
-  });
-
-  const box = new THREE.Box3().setFromObject(model);
-  const center = box.getCenter(new THREE.Vector3());
-  const size = box.getSize(new THREE.Vector3()).length();
-  scene.fog.near = size * 0.5;
-  scene.fog.far = size * 2.5;
-  orbit.target.copy(center);
-  camera.position.copy(center).add(new THREE.Vector3(size * 0.35, size * 0.3, size * 0.35));
-  orbit.update();
-
-  let triangles = 0;
-  model.traverse((object) => {
-    if (object.isMesh) triangles += (object.geometry.index?.count ?? object.geometry.attributes.position.count) / 3;
-  });
-  const weight = bytes ? `, ${(bytes / 1e6).toFixed(1)} MB` : '';
-  panel.status.textContent = `${name}: ${(triangles / 1e6).toFixed(2)} M triangles, ${buildings.length} buildings${weight}`;
-  panel.sky.disabled = false;
-  panel.walk.disabled = false;
-  panel.help.hidden = false;
+    });
+  }
+  if (landscape) hasHorizon = true;
+  else if (!framed) frame(content);
+  fitFog();
+  showStatus();
 }
 
-panel.file.addEventListener('change', () => {
-  const file = panel.file.files[0];
-  if (file) load(URL.createObjectURL(file), file.name, file.size);
-});
+async function openGlb(url, name, bytes) {
+  reset();
+  fileName = name;
+  fileBytes = bytes;
+  panel.status.textContent = `Loading ${name}...`;
+  try {
+    const gltf = await loadGltf(url);
+    takeInfo(gltf.scene.userData);
+    gltf.scene.traverse((object) => {
+      if (object.isMesh && object.material?.name === 'horizon') hasHorizon = true;
+    });
+    add(gltf);
+    enableControls();
+  } catch (error) {
+    panel.status.textContent = `Could not read ${name}: ${error.message ?? error}`;
+  }
+}
+
+async function openTiles(manifest, locate, name) {
+  reset();
+  fileName = name;
+  fileBytes = 0;
+  takeInfo(manifest);
+  totalTiles = manifest.tiles.length;
+  enableControls();
+  showStatus();
+  if (manifest.horizon) {
+    try {
+      add(await loadGltf(locate(manifest.horizon)), { landscape: true });
+    } catch (error) {
+      console.warn('no landscape', error);
+    }
+  }
+  const waiting = [...manifest.tiles];
+  const centerOf = (tile) => new THREE.Vector3(tile.center[0], 0, -tile.center[1]);
+  if (waiting.length) {
+    const middle = waiting.reduce((sum, tile) => sum.add(centerOf(tile)), new THREE.Vector3()).divideScalar(waiting.length);
+    orbit.target.copy(middle);
+  }
+  const next = () => {
+    if (!waiting.length) return null;
+    const focus = new THREE.Vector3(orbit.target.x, 0, orbit.target.z);
+    waiting.sort((a, b) => centerOf(a).distanceTo(focus) - centerOf(b).distanceTo(focus));
+    return waiting.shift();
+  };
+  const worker = async () => {
+    for (let tile = next(); tile; tile = next()) {
+      try {
+        add(await loadGltf(locate(tile.file)));
+      } catch (error) {
+        console.warn(`tile ${tile.file}`, error);
+      }
+      loadedTiles += 1;
+      showStatus();
+    }
+  };
+  await Promise.all(Array.from({ length: PARALLEL_TILES }, worker));
+}
+
+async function openFiles(files) {
+  const byName = new Map(files.map((file) => [file.name, file]));
+  const manifestFile = byName.get('scene.json');
+  if (manifestFile) {
+    const manifest = JSON.parse(await manifestFile.text());
+    const folder = manifestFile.webkitRelativePath?.split('/').slice(-2, -1)[0] || 'tiles';
+    const locate = (name) => (byName.has(name) ? URL.createObjectURL(byName.get(name)) : name);
+    return openTiles(manifest, locate, folder);
+  }
+  const glb = files.find((file) => file.name.endsWith('.glb'));
+  if (glb) return openGlb(URL.createObjectURL(glb), glb.name, glb.size);
+  panel.status.textContent = 'No .glb and no scene.json in what was opened.';
+}
+
+async function filesFromEntry(entry) {
+  if (entry.isFile) return [await new Promise((resolve, reject) => entry.file(resolve, reject))];
+  const reader = entry.createReader();
+  const files = [];
+  for (;;) {
+    const entries = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+    if (!entries.length) break;
+    for (const child of entries) files.push(...(await filesFromEntry(child)));
+  }
+  return files;
+}
+
+panel.file.addEventListener('change', () => openFiles([...panel.file.files]));
+panel.folder.addEventListener('change', () => openFiles([...panel.folder.files]));
 addEventListener('dragover', (event) => { event.preventDefault(); document.body.classList.add('dragging'); });
 addEventListener('dragleave', () => document.body.classList.remove('dragging'));
-addEventListener('drop', (event) => {
+addEventListener('drop', async (event) => {
   event.preventDefault();
   document.body.classList.remove('dragging');
-  const file = event.dataTransfer.files[0];
-  if (file) load(URL.createObjectURL(file), file.name, file.size);
+  const entries = [...event.dataTransfer.items].map((item) => item.webkitGetAsEntry?.()).filter(Boolean);
+  const files = entries.length ? (await Promise.all(entries.map(filesFromEntry))).flat() : [...event.dataTransfer.files];
+  openFiles(files);
 });
 const source = new URLSearchParams(location.search).get('src');
-if (source) load(source, source.split('/').pop(), 0);
+if (source) {
+  if (source.endsWith('.json')) {
+    fetch(source)
+      .then((response) => response.json())
+      .then((manifest) => openTiles(manifest, (name) => new URL(name, new URL(source, location.href)).href, source.split('/').slice(-2, -1)[0]))
+      .catch((error) => { panel.status.textContent = `Could not read ${source}: ${error.message}`; });
+  } else {
+    openGlb(source, source.split('/').pop(), 0);
+  }
+}
 
-panel.sky.addEventListener('click', () => setAtmosphere(atmosphere === 'day' ? 'night' : 'day'));
+panel.sky.addEventListener('click', () => setAtmosphere(atmosphere === 'night' ? daylight() : 'night'));
 
 function inside(ring, east, north) {
   let result = false;
@@ -212,39 +359,6 @@ function inside(ring, east, north) {
     if ((ay > north) !== (by > north) && east < ax + ((north - ay) / (by - ay)) * (bx - ax)) result = !result;
   }
   return result;
-}
-
-function clearSelection() {
-  if (outline) {
-    scene.remove(outline);
-    outline.geometry.dispose();
-    outline = null;
-  }
-  panel.info.replaceChildren();
-}
-
-function describe(building, height) {
-  clearSelection();
-  const rows = [
-    ['Nature', building.nature || '-'],
-    ['Usage', building.usage || '-'],
-    ['Floors', building.floors ?? '-'],
-    ['Height', building.height != null ? `${building.height.toFixed(1)} m` : '-'],
-  ];
-  for (const [label, value] of rows) {
-    const term = document.createElement('dt');
-    term.textContent = label;
-    const detail = document.createElement('dd');
-    detail.textContent = value;
-    panel.info.append(term, detail);
-  }
-  const points = building.ring.map(([east, north]) => new THREE.Vector3(east, height + 0.3, -north));
-  outline = new THREE.LineLoop(
-    new THREE.BufferGeometry().setFromPoints(points),
-    new THREE.LineBasicMaterial({ color: 0xffd24a, depthTest: false, fog: false }),
-  );
-  outline.renderOrder = 10;
-  scene.add(outline);
 }
 
 function buildingAt(east, north) {
@@ -258,17 +372,108 @@ function buildingAt(east, north) {
   );
 }
 
+let outline = null;
+function clearSelection() {
+  if (outline) {
+    scene.remove(outline);
+    outline.geometry.dispose();
+    outline = null;
+  }
+  panel.info.replaceChildren();
+}
+
+function showRows(rows) {
+  for (const [label, value] of rows) {
+    const term = document.createElement('dt');
+    term.textContent = label;
+    const detail = document.createElement('dd');
+    detail.textContent = value;
+    panel.info.append(term, detail);
+  }
+}
+
+function describe(building, height) {
+  clearSelection();
+  showRows([
+    ['Nature', building.nature || '-'],
+    ['Usage', building.usage || '-'],
+    ['Floors', building.floors ?? '-'],
+    ['Height', building.height != null ? `${building.height.toFixed(1)} m` : '-'],
+  ]);
+  const points = building.ring.map(([east, north]) => new THREE.Vector3(east, height + 0.3, -north));
+  outline = new THREE.LineLoop(
+    new THREE.BufferGeometry().setFromPoints(points),
+    new THREE.LineBasicMaterial({ color: 0xffd24a, depthTest: false, fog: false }),
+  );
+  outline.renderOrder = 10;
+  scene.add(outline);
+}
+
 const raycaster = new THREE.Raycaster();
 raycaster.firstHitOnly = true;
 const pointer = new THREE.Vector2();
+function hitUnder(event) {
+  pointer.set((event.clientX / window.innerWidth) * 2 - 1, -(event.clientY / window.innerHeight) * 2 + 1);
+  raycaster.setFromCamera(pointer, camera);
+  return raycaster.intersectObject(world, true)[0];
+}
+
+let measuring = false;
+let measurePoints = [];
+const measureMarks = new THREE.Group();
+scene.add(measureMarks);
+const markMaterial = new THREE.MeshBasicMaterial({ color: 0xff5a36, depthTest: false, fog: false });
+function clearMeasure() {
+  for (const mark of [...measureMarks.children]) {
+    measureMarks.remove(mark);
+    mark.geometry.dispose();
+  }
+  measurePoints = [];
+}
+function toggleMeasure() {
+  if (!world.children.length) return;
+  measuring = !measuring;
+  panel.measure.classList.toggle('active', measuring);
+  clearMeasure();
+  clearSelection();
+  if (measuring) showRows([['Measure', 'click a first point']]);
+}
+panel.measure.addEventListener('click', toggleMeasure);
+
+function measureAt(point) {
+  if (measurePoints.length === 2) clearMeasure();
+  measurePoints.push(point.clone());
+  const dot = new THREE.Mesh(new THREE.SphereGeometry(0.35, 12, 8), markMaterial);
+  dot.position.copy(point);
+  dot.renderOrder = 11;
+  measureMarks.add(dot);
+  panel.info.replaceChildren();
+  if (measurePoints.length === 1) {
+    showRows([['Measure', 'click a second point']]);
+    return;
+  }
+  const [a, b] = measurePoints;
+  const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), new THREE.LineBasicMaterial({ color: 0xff5a36, depthTest: false, fog: false }));
+  line.renderOrder = 11;
+  measureMarks.add(line);
+  const level = Math.hypot(b.x - a.x, b.z - a.z);
+  showRows([
+    ['Distance', `${a.distanceTo(b).toFixed(2)} m`],
+    ['Across', `${level.toFixed(2)} m`],
+    ['Height', `${(b.y - a.y).toFixed(2)} m`],
+  ]);
+}
+
 let pressedAt = null;
 renderer.domElement.addEventListener('pointerdown', (event) => { pressedAt = [event.clientX, event.clientY]; });
 function pick(event) {
-  if (!model || walker.isLocked || !pressedAt) return;
+  if (!world.children.length || walker.isLocked || !pressedAt) return;
   if (Math.hypot(event.clientX - pressedAt[0], event.clientY - pressedAt[1]) > 6) return;
-  pointer.set((event.clientX / window.innerWidth) * 2 - 1, -(event.clientY / window.innerHeight) * 2 + 1);
-  raycaster.setFromCamera(pointer, camera);
-  const hit = raycaster.intersectObject(model, true)[0];
+  const hit = hitUnder(event);
+  if (measuring) {
+    if (hit) measureAt(hit.point);
+    return;
+  }
   if (!hit) {
     clearSelection();
     return;
@@ -279,24 +484,63 @@ function pick(event) {
     describe(building, hit.point.y);
   } else {
     clearSelection();
-    const term = document.createElement('dt');
-    term.textContent = 'Here';
-    const detail = document.createElement('dd');
-    detail.textContent = 'no building outline';
-    panel.info.append(term, detail);
+    showRows([['Here', 'no building outline']]);
   }
 }
 renderer.domElement.addEventListener('click', pick);
-renderer.domElement.addEventListener('dblclick', pick);
 
 const down = new THREE.Raycaster();
 down.firstHitOnly = true;
 down.ray.direction.set(0, -1, 0);
 function groundBelow(x, z, from) {
   down.ray.origin.set(x, from, z);
-  const hit = down.intersectObject(model, true)[0];
+  const hit = down.intersectObject(world, true)[0];
   return hit ? hit.point.y : null;
 }
+
+let flight = null;
+const pin = new THREE.Mesh(new THREE.ConeGeometry(1.2, 4, 16), new THREE.MeshBasicMaterial({ color: 0xff3b30, fog: false }));
+pin.rotation.x = Math.PI;
+pin.visible = false;
+scene.add(pin);
+panel.search.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const text = panel.address.value.trim();
+  if (!text || !info.origin) {
+    panel.status.textContent = info.origin ? 'Type an address first.' : 'This scene does not say where it is.';
+    return;
+  }
+  try {
+    const answer = await (await fetch(`https://data.geopf.fr/geocodage/search?q=${encodeURIComponent(text)}&limit=1`)).json();
+    const found = answer.features?.[0];
+    if (!found) {
+      panel.status.textContent = `No address matches "${text}".`;
+      return;
+    }
+    const east = found.properties.x - info.origin[0];
+    const north = found.properties.y - info.origin[1];
+    const box = new THREE.Box3().setFromObject(world);
+    if (east < box.min.x || east > box.max.x || -north < box.min.z || -north > box.max.z) {
+      panel.status.textContent = `${found.properties.label} is outside this scene.`;
+      return;
+    }
+    const ground = groundBelow(east, -north, box.max.y + 10) ?? 0;
+    const spot = new THREE.Vector3(east, ground, -north);
+    pin.position.set(east, ground + 3, -north);
+    pin.visible = true;
+    if (walker.isLocked) walker.unlock();
+    flight = {
+      start: performance.now(),
+      fromTarget: orbit.target.clone(),
+      fromCamera: camera.position.clone(),
+      toTarget: spot,
+      toCamera: spot.clone().add(new THREE.Vector3(45, 40, 45)),
+    };
+    panel.status.textContent = found.properties.label;
+  } catch (error) {
+    panel.status.textContent = `The address search failed: ${error.message}`;
+  }
+});
 
 function streetNear(x, z) {
   for (let radius = 0; radius <= 60; radius += 2) {
@@ -311,7 +555,7 @@ function streetNear(x, z) {
 }
 
 function toggleWalk() {
-  if (!model) return;
+  if (!world.children.length) return;
   if (walker.isLocked) walker.unlock();
   else walker.lock();
 }
@@ -320,8 +564,9 @@ panel.walk.addEventListener('click', toggleWalk);
 let eyeTarget = null;
 walker.addEventListener('lock', () => {
   orbit.enabled = false;
+  flight = null;
   clearSelection();
-  const box = new THREE.Box3().setFromObject(model);
+  const box = new THREE.Box3().setFromObject(world);
   const [x, z] = streetNear(orbit.target.x, orbit.target.z);
   const ground = groundBelow(x, z, box.max.y + 10) ?? orbit.target.y;
   const looking = camera.getWorldDirection(new THREE.Vector3());
@@ -358,8 +603,11 @@ function walk(forward, sideways) {
 
 const keys = new Set();
 addEventListener('keydown', (event) => {
+  if (event.target === panel.address) return;
   keys.add(event.code);
   if (event.code === 'KeyF') toggleWalk();
+  if (event.code === 'KeyM' && !walker.isLocked) toggleMeasure();
+  if (event.code === 'Escape' && measuring) toggleMeasure();
 });
 addEventListener('keyup', (event) => keys.delete(event.code));
 const held = (...codes) => codes.some((code) => keys.has(code));
@@ -385,6 +633,13 @@ renderer.setAnimationLoop(() => {
     }
     if (eyeTarget !== null) camera.position.y += (eyeTarget - camera.position.y) * Math.min(1, elapsed * 12);
   } else {
+    if (flight) {
+      const progress = Math.min(1, (performance.now() - flight.start) / 1200);
+      const eased = progress * progress * (3 - 2 * progress);
+      orbit.target.lerpVectors(flight.fromTarget, flight.toTarget, eased);
+      camera.position.lerpVectors(flight.fromCamera, flight.toCamera, eased);
+      if (progress === 1) flight = null;
+    }
     orbit.update();
   }
   sky.position.copy(camera.position);

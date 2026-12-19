@@ -3,23 +3,27 @@ use crate::mesh::Mesh;
 use image::codecs::jpeg::JpegEncoder;
 use image::{ImageFormat, RgbImage, imageops};
 use rayon::prelude::*;
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Cursor};
 use std::path::Path;
 
 const MAX_TEXTURE: u32 = 4096;
 const TEXTURE_MARGIN: u32 = 256;
+const PHOTO_QUALITY: u8 = 80;
+const MAX_CHUNK_VERTICES: usize = 65_535;
 
 pub fn write(path: &Path, mesh: &Mesh, photo: &RgbImage) -> io::Result<()> {
     fs::write(path, glb_bytes(mesh, photo).map_err(io::Error::other)?)
 }
 
 struct Surface<'a> {
+    name: String,
     positions: &'a [[f32; 3]],
     triangles: &'a [[u32; 3]],
     uvs: Option<&'a [[f32; 2]]>,
     colors: Option<&'a [[f32; 3]]>,
-    material: usize,
+    texture: Option<usize>,
 }
 
 struct GroundPart {
@@ -35,58 +39,60 @@ fn ground_parts(mesh: &Mesh, photo: &RgbImage) -> Vec<GroundPart> {
     let inner = MAX_TEXTURE - 2 * TEXTURE_MARGIN;
     let count = |side: u32| if side <= MAX_TEXTURE { 1 } else { side.div_ceil(inner) };
     let (across, down) = (count(width), count(height));
-    let span = |index: u32, tiles: u32, side: u32| {
-        if tiles == 1 {
-            (0, side)
-        } else {
-            ((index * inner).saturating_sub(TEXTURE_MARGIN), ((index + 1) * inner + TEXTURE_MARGIN).min(side))
-        }
+    let tile = |position: f32, side: u32, tiles: u32| {
+        ((position as f64 * side as f64) / inner as f64).floor().clamp(0.0, (tiles - 1) as f64) as usize
     };
 
-    let mut parts: Vec<GroundPart> = Vec::new();
-    let mut crops = Vec::new();
-    for row in 0..down {
-        for column in 0..across {
-            let (left, right) = span(column, across, width);
-            let (top, bottom) = span(row, down, height);
-            crops.push([left, top, right, bottom]);
-            parts.push(GroundPart {
-                photo: imageops::crop_imm(photo, left, top, right - left, bottom - top).to_image(),
+    let mut groups: Vec<Vec<[u32; 3]>> = vec![Vec::new(); (across * down) as usize];
+    for triangle in &mesh.ground_triangles {
+        let center = [0, 1].map(|k| triangle.iter().map(|&index| mesh.ground_uvs[index as usize][k]).sum::<f32>() / 3.0);
+        groups[tile(center[1], height, down) * across as usize + tile(center[0], width, across)].push(*triangle);
+    }
+
+    groups
+        .into_iter()
+        .filter(|triangles| !triangles.is_empty())
+        .map(|triangles| {
+            let mut renumbered: HashMap<u32, u32> = HashMap::new();
+            let mut part = GroundPart {
+                photo: RgbImage::new(1, 1),
                 positions: Vec::new(),
                 uvs: Vec::new(),
                 colors: Vec::new(),
                 triangles: Vec::new(),
-            });
-        }
-    }
-
-    let mut renumbered = vec![vec![u32::MAX; mesh.ground_positions.len()]; parts.len()];
-    for triangle in &mesh.ground_triangles {
-        let center = [0, 1].map(|k| triangle.iter().map(|&index| mesh.ground_uvs[index as usize][k]).sum::<f32>() / 3.0);
-        let tile = |position: f32, side: u32, tiles: u32| {
-            ((position as f64 * side as f64) / inner as f64).floor().clamp(0.0, (tiles - 1) as f64) as u32
-        };
-        let index = (tile(center[1], height, down) * across + tile(center[0], width, across)) as usize;
-        let [left, top, right, bottom] = crops[index];
-        let part = &mut parts[index];
-        let numbers = &mut renumbered[index];
-        let corners = triangle.map(|vertex| {
-            let vertex = vertex as usize;
-            if numbers[vertex] == u32::MAX {
-                numbers[vertex] = part.positions.len() as u32;
-                let [u, v] = mesh.ground_uvs[vertex];
-                part.positions.push(mesh.ground_positions[vertex]);
-                part.colors.push(mesh.ground_colors[vertex]);
-                part.uvs.push([
-                    ((u as f64 * width as f64 - left as f64) / (right - left) as f64) as f32,
-                    ((v as f64 * height as f64 - top as f64) / (bottom - top) as f64) as f32,
-                ]);
+            };
+            let mut pixels = Vec::new();
+            for triangle in triangles {
+                let corners = triangle.map(|vertex| {
+                    *renumbered.entry(vertex).or_insert_with(|| {
+                        let [u, v] = mesh.ground_uvs[vertex as usize];
+                        part.positions.push(mesh.ground_positions[vertex as usize]);
+                        part.colors.push(mesh.ground_colors[vertex as usize]);
+                        pixels.push([u as f64 * width as f64, v as f64 * height as f64]);
+                        part.positions.len() as u32 - 1
+                    })
+                });
+                part.triangles.push(corners);
             }
-            numbers[vertex]
-        });
-        part.triangles.push(corners);
-    }
-    parts
+            let low = pixels.iter().fold([f64::INFINITY; 2], |low, p| [low[0].min(p[0]), low[1].min(p[1])]);
+            let high = pixels.iter().fold([f64::NEG_INFINITY; 2], |high, p| [high[0].max(p[0]), high[1].max(p[1])]);
+            let left = (low[0].floor().max(0.0) as u32).min(width - 1);
+            let top = (low[1].floor().max(0.0) as u32).min(height - 1);
+            let right = (high[0].ceil().max(0.0) as u32).clamp(left + 1, width).min(left + MAX_TEXTURE);
+            let bottom = (high[1].ceil().max(0.0) as u32).clamp(top + 1, height).min(top + MAX_TEXTURE);
+            part.photo = imageops::crop_imm(photo, left, top, right - left, bottom - top).to_image();
+            part.uvs = pixels
+                .iter()
+                .map(|&[x, y]| {
+                    [
+                        ((x - left as f64) / (right - left) as f64) as f32,
+                        ((y - top as f64) / (bottom - top) as f64) as f32,
+                    ]
+                })
+                .collect();
+            part
+        })
+        .collect()
 }
 
 fn linear_light(shade: f32) -> f32 {
@@ -94,11 +100,41 @@ fn linear_light(shade: f32) -> f32 {
     if shade <= 0.04045 { shade / 12.92 } else { ((shade + 0.055) / 1.055).powf(2.4) }
 }
 
+struct Chunk {
+    vertices: Vec<usize>,
+    triangles: Vec<[u16; 3]>,
+}
+
+fn chunks(triangles: &[[u32; 3]]) -> Vec<Chunk> {
+    let mut chunks = Vec::new();
+    let mut current = Chunk { vertices: Vec::new(), triangles: Vec::new() };
+    let mut renumbered: HashMap<u32, u16> = HashMap::new();
+    for triangle in triangles {
+        let fresh = triangle.iter().filter(|vertex| !renumbered.contains_key(vertex)).count();
+        if current.vertices.len() + fresh > MAX_CHUNK_VERTICES {
+            chunks.push(std::mem::replace(&mut current, Chunk { vertices: Vec::new(), triangles: Vec::new() }));
+            renumbered.clear();
+        }
+        let corners = triangle.map(|vertex| {
+            *renumbered.entry(vertex).or_insert_with(|| {
+                current.vertices.push(vertex as usize);
+                (current.vertices.len() - 1) as u16
+            })
+        });
+        current.triangles.push(corners);
+    }
+    if !current.triangles.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
 fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError> {
     let mut bin: Vec<u8> = Vec::new();
     let mut buffer_views = Vec::new();
     let mut accessors = Vec::new();
     let mut primitives = Vec::new();
+    let mut materials = Vec::new();
 
     let mut add_view = |bin: &mut Vec<u8>, bytes: &[u8], target: Option<u32>, stride: Option<usize>| -> usize {
         while bin.len() % 4 != 0 {
@@ -119,16 +155,14 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
         accessors.len() - 1
     };
     let unlit = r#""doubleSided":true,"extensions":{"KHR_materials_unlit":{}}"#;
+    let jpeg = |image: &RgbImage| -> Result<Vec<u8>, image::ImageError> {
+        let mut bytes = Vec::new();
+        JpegEncoder::new_with_quality(&mut bytes, PHOTO_QUALITY).encode_image(image)?;
+        Ok(bytes)
+    };
 
     let parts = ground_parts(mesh, photo);
-    let jpegs: Vec<Result<Vec<u8>, image::ImageError>> = parts
-        .par_iter()
-        .map(|part| {
-            let mut jpeg = Vec::new();
-            JpegEncoder::new_with_quality(&mut jpeg, 90).encode_image(&part.photo)?;
-            Ok(jpeg)
-        })
-        .collect();
+    let jpegs: Vec<Result<Vec<u8>, image::ImageError>> = parts.par_iter().map(|part| jpeg(&part.photo)).collect();
     let pngs: Vec<Result<Vec<u8>, image::ImageError>> = mesh
         .facades
         .par_iter()
@@ -141,48 +175,53 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
 
     let mut images = Vec::new();
     let mut textures = Vec::new();
-    let mut materials = Vec::new();
+    let mut add_texture = |bin: &mut Vec<u8>, bytes: &[u8], mime: &str, sampler: usize| -> usize {
+        let view = add_view(bin, bytes, None, None);
+        images.push(format!(r#"{{"bufferView":{view},"mimeType":"{mime}"}}"#));
+        textures.push(format!(r#"{{"source":{},"sampler":{sampler}}}"#, images.len() - 1));
+        textures.len() - 1
+    };
+
     let mut surfaces = Vec::new();
-    for (part, jpeg) in parts.iter().zip(jpegs) {
-        let view = add_view(&mut bin, &jpeg?, None, None);
-        images.push(format!(r#"{{"bufferView":{view},"mimeType":"image/jpeg"}}"#));
-        textures.push(format!(r#"{{"source":{},"sampler":0}}"#, images.len() - 1));
-        materials.push(format!(
-            r#"{{"name":"aerial photo","pbrMetallicRoughness":{{"baseColorTexture":{{"index":{}}},"metallicFactor":0,"roughnessFactor":1}},{unlit}}}"#,
-            textures.len() - 1
-        ));
+    for (part, bytes) in parts.iter().zip(jpegs) {
+        let texture = add_texture(&mut bin, &bytes?, "image/jpeg", 0);
         surfaces.push(Surface {
+            name: "aerial photo".to_string(),
             positions: &part.positions,
             triangles: &part.triangles,
             uvs: Some(&part.uvs),
             colors: Some(&part.colors),
-            material: materials.len() - 1,
+            texture: Some(texture),
         });
     }
-    materials.push(format!(r#"{{"name":"painted","pbrMetallicRoughness":{{"metallicFactor":0,"roughnessFactor":1}},{unlit}}}"#));
+    if let Some(horizon) = &mesh.horizon {
+        let texture = add_texture(&mut bin, &jpeg(&horizon.photo)?, "image/jpeg", 0);
+        surfaces.push(Surface {
+            name: "horizon".to_string(),
+            positions: &horizon.positions,
+            triangles: &horizon.triangles,
+            uvs: Some(&horizon.uvs),
+            colors: Some(&horizon.colors),
+            texture: Some(texture),
+        });
+    }
     surfaces.push(Surface {
+        name: "painted".to_string(),
         positions: &mesh.painted_positions,
         triangles: &mesh.painted_triangles,
         uvs: None,
         colors: Some(&mesh.painted_colors),
-        material: materials.len() - 1,
+        texture: None,
     });
     for (facade, png) in mesh.facades.iter().zip(pngs) {
-        let view = add_view(&mut bin, &png?, None, None);
-        images.push(format!(r#"{{"bufferView":{view},"mimeType":"image/png"}}"#));
-        textures.push(format!(r#"{{"source":{},"sampler":1}}"#, images.len() - 1));
-        materials.push(format!(
-            r#"{{"name":"{:?} {:?} facade","pbrMetallicRoughness":{{"baseColorTexture":{{"index":{}}},"metallicFactor":0,"roughnessFactor":1}},{unlit}}}"#,
-            facade.look.material,
-            facade.look.openings,
-            textures.len() - 1
-        ));
+        let texture = add_texture(&mut bin, &png?, "image/png", 1);
         surfaces.push(Surface {
+            name: format!("{:?} {:?} facade", facade.look.material, facade.look.openings),
             positions: &facade.positions,
             triangles: &facade.triangles,
             uvs: Some(&facade.uvs),
             colors: Some(&facade.colors),
-            material: materials.len() - 1,
+            texture: Some(texture),
         });
     }
 
@@ -194,63 +233,89 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
         .fold(0.0_f32, |extent, value| extent.max(value.abs()));
     let scale = (extent / 32_000.0).max(1e-6);
 
-    for surface in surfaces {
-        if surface.positions.is_empty() || surface.triangles.is_empty() {
-            continue;
-        }
-        let quantized: Vec<[i16; 3]> = surface
-            .positions
-            .iter()
-            .map(|&position| up_y(position).map(|value| (value / scale).round() as i16))
-            .collect();
-        let (min, max) = quantized.iter().fold(([i16::MAX; 3], [i16::MIN; 3]), |(min, max), p| {
-            ([0, 1, 2].map(|k| min[k].min(p[k])), [0, 1, 2].map(|k| max[k].max(p[k])))
-        });
-        let vertex_count = quantized.len();
-        let position_bytes: Vec<u8> = quantized
-            .iter()
-            .flat_map(|position| position.iter().flat_map(|value| value.to_le_bytes()).chain([0, 0]))
-            .collect();
-        let position_view = add_view(&mut bin, &position_bytes, Some(34962), Some(8));
-        let mut attributes = vec![format!(
-            r#""POSITION":{}"#,
-            add_accessor(format!(
-                r#"{{"bufferView":{position_view},"componentType":5122,"count":{vertex_count},"type":"VEC3","min":[{},{},{}],"max":[{},{},{}]}}"#,
-                min[0], min[1], min[2], max[0], max[1], max[2]
-            ))
-        )];
-        if let Some(uvs) = surface.uvs {
-            let bytes: Vec<u8> = uvs.iter().flatten().flat_map(|value| value.to_le_bytes()).collect();
-            let view = add_view(&mut bin, &bytes, Some(34962), None);
-            attributes.push(format!(
-                r#""TEXCOORD_0":{}"#,
-                add_accessor(format!(r#"{{"bufferView":{view},"componentType":5126,"count":{vertex_count},"type":"VEC2"}}"#))
-            ));
-        }
-        if let Some(colors) = surface.colors {
-            let bytes: Vec<u8> = colors
+    for surface in &surfaces {
+        for chunk in chunks(surface.triangles) {
+            let vertex_count = chunk.vertices.len();
+            let quantized: Vec<[i16; 3]> = chunk
+                .vertices
                 .iter()
-                .flat_map(|color| color.map(|channel| (linear_light(channel) * 255.0).round() as u8).into_iter().chain([0]))
+                .map(|&vertex| up_y(surface.positions[vertex]).map(|value| (value / scale).round() as i16))
                 .collect();
-            let view = add_view(&mut bin, &bytes, Some(34962), Some(4));
-            attributes.push(format!(
-                r#""COLOR_0":{}"#,
+            let (min, max) = quantized.iter().fold(([i16::MAX; 3], [i16::MIN; 3]), |(min, max), p| {
+                ([0, 1, 2].map(|k| min[k].min(p[k])), [0, 1, 2].map(|k| max[k].max(p[k])))
+            });
+            let position_bytes: Vec<u8> = quantized
+                .iter()
+                .flat_map(|position| position.iter().flat_map(|value| value.to_le_bytes()).chain([0, 0]))
+                .collect();
+            let position_view = add_view(&mut bin, &position_bytes, Some(34962), Some(8));
+            let mut attributes = vec![format!(
+                r#""POSITION":{}"#,
                 add_accessor(format!(
-                    r#"{{"bufferView":{view},"componentType":5121,"normalized":true,"count":{vertex_count},"type":"VEC3"}}"#
+                    r#"{{"bufferView":{position_view},"componentType":5122,"count":{vertex_count},"type":"VEC3","min":[{},{},{}],"max":[{},{},{}]}}"#,
+                    min[0], min[1], min[2], max[0], max[1], max[2]
                 ))
+            )];
+
+            let mut transform = String::new();
+            if let Some(uvs) = surface.uvs {
+                let chunk_uvs: Vec<[f32; 2]> = chunk.vertices.iter().map(|&vertex| uvs[vertex]).collect();
+                let low = chunk_uvs.iter().fold([f32::INFINITY; 2], |low, uv| [low[0].min(uv[0]), low[1].min(uv[1])]);
+                let high = chunk_uvs.iter().fold([f32::NEG_INFINITY; 2], |high, uv| [high[0].max(uv[0]), high[1].max(uv[1])]);
+                let span = [0, 1].map(|k| (high[k] - low[k]).max(1e-6));
+                let bytes: Vec<u8> = chunk_uvs
+                    .iter()
+                    .flat_map(|uv| [0, 1].map(|k| (((uv[k] - low[k]) / span[k]) * 65_535.0).round() as u16))
+                    .flat_map(|value| value.to_le_bytes())
+                    .collect();
+                let view = add_view(&mut bin, &bytes, Some(34962), None);
+                attributes.push(format!(
+                    r#""TEXCOORD_0":{}"#,
+                    add_accessor(format!(
+                        r#"{{"bufferView":{view},"componentType":5123,"normalized":true,"count":{vertex_count},"type":"VEC2"}}"#
+                    ))
+                ));
+                transform = format!(
+                    r#","extensions":{{"KHR_texture_transform":{{"offset":[{},{}],"scale":[{},{}]}}}}"#,
+                    low[0], low[1], span[0], span[1]
+                );
+            }
+            if let Some(colors) = surface.colors {
+                let bytes: Vec<u8> = chunk
+                    .vertices
+                    .iter()
+                    .flat_map(|&vertex| {
+                        colors[vertex].map(|channel| (linear_light(channel) * 255.0).round() as u8).into_iter().chain([0])
+                    })
+                    .collect();
+                let view = add_view(&mut bin, &bytes, Some(34962), Some(4));
+                attributes.push(format!(
+                    r#""COLOR_0":{}"#,
+                    add_accessor(format!(
+                        r#"{{"bufferView":{view},"componentType":5121,"normalized":true,"count":{vertex_count},"type":"VEC3"}}"#
+                    ))
+                ));
+            }
+            let index_bytes: Vec<u8> = chunk.triangles.iter().flatten().flat_map(|index| index.to_le_bytes()).collect();
+            let index_view = add_view(&mut bin, &index_bytes, Some(34963), None);
+            let index_accessor = add_accessor(format!(
+                r#"{{"bufferView":{index_view},"componentType":5123,"count":{},"type":"SCALAR"}}"#,
+                chunk.triangles.len() * 3
+            ));
+
+            let base_color = surface.texture.map_or(String::new(), |texture| {
+                format!(r#""baseColorTexture":{{"index":{texture}{transform}}},"#)
+            });
+            materials.push(format!(
+                r#"{{"name":"{}","pbrMetallicRoughness":{{{base_color}"metallicFactor":0,"roughnessFactor":1}},{unlit}}}"#,
+                surface.name
+            ));
+            primitives.push(format!(
+                r#"{{"attributes":{{{}}},"indices":{index_accessor},"material":{}}}"#,
+                attributes.join(","),
+                materials.len() - 1
             ));
         }
-        let index_bytes: Vec<u8> = surface.triangles.iter().flatten().flat_map(|index| index.to_le_bytes()).collect();
-        let index_view = add_view(&mut bin, &index_bytes, Some(34963), None);
-        let index_accessor = add_accessor(format!(
-            r#"{{"bufferView":{index_view},"componentType":5125,"count":{},"type":"SCALAR"}}"#,
-            surface.triangles.len() * 3
-        ));
-        primitives.push(format!(
-            r#"{{"attributes":{{{}}},"indices":{index_accessor},"material":{}}}"#,
-            attributes.join(","),
-            surface.material
-        ));
     }
     while bin.len() % 4 != 0 {
         bin.push(0);
@@ -258,8 +323,13 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
 
     let extras = serde_json::json!({
         "night": mesh.night,
+        "winter": mesh.winter,
+        "origin": [mesh.origin[0], mesh.origin[1]],
+        "lowest": mesh.origin[2],
         "buildings": mesh.footprints.iter().map(|footprint| serde_json::json!({
             "ring": footprint.ring.iter().map(|[east, north]| [(east * 100.0).round() / 100.0, (north * 100.0).round() / 100.0]).collect::<Vec<_>>(),
+            "base": (footprint.base * 100.0).round() / 100.0,
+            "top": (footprint.top * 100.0).round() / 100.0,
             "nature": footprint.nature,
             "usage": footprint.usage,
             "floors": footprint.floors,
@@ -267,7 +337,7 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
         })).collect::<Vec<_>>(),
     });
     let json = format!(
-        r#"{{"asset":{{"version":"2.0","generator":"lidar-scene","copyright":"IGN LiDAR HD, BD ORTHO and BD TOPO, Licence Ouverte 2.0"}},"extensionsUsed":["KHR_materials_unlit","KHR_mesh_quantization"],"extensionsRequired":["KHR_mesh_quantization"],"scene":0,"scenes":[{{"nodes":[0],"extras":{extras}}}],"nodes":[{{"mesh":0,"name":"scene","scale":[{scale},{scale},{scale}]}}],"meshes":[{{"primitives":[{}]}}],"materials":[{}],"textures":[{}],"images":[{}],"samplers":[{{"magFilter":9729,"minFilter":9987,"wrapS":33071,"wrapT":33071}},{{"magFilter":9729,"minFilter":9987,"wrapS":10497,"wrapT":10497}}],"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
+        r#"{{"asset":{{"version":"2.0","generator":"lidar-scene","copyright":"IGN LiDAR HD, RGE ALTI, BD ORTHO and BD TOPO, Licence Ouverte 2.0"}},"extensionsUsed":["KHR_materials_unlit","KHR_mesh_quantization","KHR_texture_transform"],"extensionsRequired":["KHR_mesh_quantization","KHR_texture_transform"],"scene":0,"scenes":[{{"nodes":[0],"extras":{extras}}}],"nodes":[{{"mesh":0,"name":"scene","scale":[{scale},{scale},{scale}]}}],"meshes":[{{"primitives":[{}]}}],"materials":[{}],"textures":[{}],"images":[{}],"samplers":[{{"magFilter":9729,"minFilter":9987,"wrapS":33071,"wrapT":33071}},{{"magFilter":9729,"minFilter":9987,"wrapS":10497,"wrapT":10497}}],"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
         primitives.join(","),
         materials.join(","),
         textures.join(","),
@@ -319,14 +389,22 @@ mod tests {
             }],
             footprints: vec![Footprint {
                 ring: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 0.0]],
+                base: 0.0,
+                top: 16.0,
                 nature: "Indifférenciée".to_string(),
                 usage: "Résidentiel".to_string(),
                 floors: Some(5.0),
                 height: Some(16.0),
             }],
-            night: false,
+            origin: [842_000.0, 6_519_000.0, 160.0],
+            ..Mesh::default()
         };
         (mesh, RgbImage::new(photo_side, photo_side))
+    }
+
+    fn json_of(glb: &[u8]) -> serde_json::Value {
+        let json_length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        serde_json::from_slice(&glb[20..20 + json_length]).unwrap()
     }
 
     #[test]
@@ -341,17 +419,16 @@ mod tests {
     }
 
     #[test]
-    fn the_scene_tells_the_viewer_whether_it_is_night_and_what_each_building_is() {
+    fn the_scene_tells_the_viewer_where_it_is_whether_it_is_night_and_what_each_building_is() {
         let (mesh, photo) = square_on(4);
 
-        let glb = glb_bytes(&mesh, &photo).unwrap();
+        let extras = &json_of(&glb_bytes(&mesh, &photo).unwrap())["scenes"][0]["extras"];
 
-        let json_length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
-        let json: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_length]).unwrap();
-        let extras = &json["scenes"][0]["extras"];
         assert_eq!(extras["night"], false);
+        assert_eq!(extras["origin"][0], 842_000.0);
         assert_eq!(extras["buildings"][0]["usage"], "Résidentiel");
         assert_eq!(extras["buildings"][0]["ring"][1][0], 10.0);
+        assert_eq!(extras["buildings"][0]["top"], 16.0);
     }
 
     #[test]
@@ -367,8 +444,30 @@ mod tests {
 
         let parts = ground_parts(&mesh, &photo);
 
-        assert_eq!(parts.len(), 4);
+        assert_eq!(parts.len(), 2);
         assert!(parts.iter().all(|part| part.photo.width() <= MAX_TEXTURE && part.photo.height() <= MAX_TEXTURE));
         assert_eq!(parts.iter().map(|part| part.triangles.len()).sum::<usize>(), 2);
+    }
+
+    #[test]
+    fn a_small_patch_of_ground_only_carries_the_piece_of_photo_under_it() {
+        let (mut mesh, photo) = square_on(1000);
+        mesh.ground_uvs = vec![[0.1, 0.3], [0.3, 0.3], [0.3, 0.1], [0.1, 0.1]];
+
+        let parts = ground_parts(&mesh, &photo);
+
+        assert_eq!(parts.len(), 1);
+        assert!(parts[0].photo.width() <= 201 && parts[0].photo.height() <= 201);
+    }
+
+    #[test]
+    fn a_surface_too_large_for_16_bit_indices_is_cut_into_pieces_that_keep_every_triangle() {
+        let triangles: Vec<[u32; 3]> = (0..40_000).map(|index| [3 * index, 3 * index + 1, 3 * index + 2]).collect();
+
+        let pieces = chunks(&triangles);
+
+        assert_eq!(pieces.len(), 2);
+        assert!(pieces.iter().all(|piece| piece.vertices.len() <= MAX_CHUNK_VERTICES));
+        assert_eq!(pieces.iter().map(|piece| piece.triangles.len()).sum::<usize>(), 40_000);
     }
 }

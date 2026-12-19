@@ -87,6 +87,15 @@ pub fn photo_color(photo: &RgbImage, area: &Area, x: f64, y: f64) -> [u8; 3] {
     photo.get_pixel(column as u32, row as u32).0
 }
 
+pub fn snow(photo: &RgbImage) -> RgbImage {
+    let snow = [236.0, 240.0, 246.0];
+    let mut snowed = photo.clone();
+    for pixel in snowed.pixels_mut() {
+        pixel.0 = [0, 1, 2].map(|k| (pixel.0[k] as f64 * 0.32 + snow[k] * 0.68).round() as u8);
+    }
+    snowed
+}
+
 pub fn lift_shadows(photo: &RgbImage) -> RgbImage {
     let mut lifted = photo.clone();
     for pixel in lifted.pixels_mut() {
@@ -156,6 +165,19 @@ mod tests {
 
         assert_eq!(scene[0].position, [2.0, -3.0, 10.0]);
         assert_eq!(scene[1].position, [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn under_snow_a_dark_street_turns_nearly_white_but_keeps_a_trace_of_its_shade() {
+        let mut photo = RgbImage::new(2, 1);
+        photo.put_pixel(0, 0, Rgb([40, 40, 40]));
+        photo.put_pixel(1, 0, Rgb([200, 120, 90]));
+
+        let snowed = snow(&photo);
+
+        let [street, roof] = [snowed.get_pixel(0, 0).0, snowed.get_pixel(1, 0).0];
+        assert!(street[0] > 160);
+        assert!(roof[0] > street[0]);
     }
 
     #[test]

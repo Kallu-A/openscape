@@ -176,8 +176,8 @@ pub fn vegetation(area: &Area) -> Result<Vec<Vegetation>, Box<dyn Error>> {
         .collect())
 }
 
-pub fn terrain(area: &Area) -> Result<Grid, Box<dyn Error>> {
-    let mut terrain = Grid::new(area, 1.0);
+pub fn terrain(area: &Area, cell: f64) -> Result<Grid, Box<dyn Error>> {
+    let mut terrain = Grid::new(area, cell);
     let (columns, rows) = (terrain.columns() as u32, terrain.rows() as u32);
     let tile = 2000;
     let pieces: Vec<(u32, u32)> = (0..rows.div_ceil(tile))
@@ -187,12 +187,12 @@ pub fn terrain(area: &Area) -> Result<Grid, Box<dyn Error>> {
         .par_iter()
         .map(|&(left, top)| {
             let (width, height) = (tile.min(columns - left), tile.min(rows - top));
-            let top_edge = area.min_y + (rows - top) as f64;
+            let top_edge = area.min_y + (rows - top) as f64 * cell;
             let bbox = format!(
                 "{},{},{},{}",
-                area.min_x + left as f64,
-                top_edge - height as f64,
-                area.min_x + (left + width) as f64,
+                area.min_x + left as f64 * cell,
+                top_edge - height as f64 * cell,
+                area.min_x + (left + width) as f64 * cell,
                 top_edge
             );
             let (width_text, height_text) = (width.to_string(), height.to_string());
@@ -225,8 +225,8 @@ pub fn terrain(area: &Area) -> Result<Grid, Box<dyn Error>> {
                     continue;
                 };
                 if value > -1000.0 {
-                    let x = area.min_x + (left + column) as f64 + 0.5;
-                    let y = area.min_y + (rows - top - row) as f64 - 0.5;
+                    let x = area.min_x + ((left + column) as f64 + 0.5) * cell;
+                    let y = area.min_y + ((rows - top - row) as f64 - 0.5) * cell;
                     terrain.set(x, y, value as f64);
                 }
             }
@@ -255,8 +255,8 @@ fn rings(geometry: &Value) -> Vec<Vec<[f64; 2]>> {
         .collect()
 }
 
-pub fn aerial_photo(area: &Area) -> Result<RgbImage, Box<dyn Error>> {
-    let side = ((area.max_x - area.min_x) / 0.2).round().clamp(1.0, 12_000.0) as u32;
+pub fn aerial_photo(area: &Area, meters_per_pixel: f64) -> Result<RgbImage, Box<dyn Error>> {
+    let side = ((area.max_x - area.min_x) / meters_per_pixel).round().clamp(1.0, 12_000.0) as u32;
     let meters_per_pixel = (area.max_x - area.min_x) / side as f64;
     let tiles = side.div_ceil(4000);
     let tile = side.div_ceil(tiles);
