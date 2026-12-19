@@ -1,8 +1,47 @@
 use crate::grid::Grid;
-use crate::scene::Area;
+use crate::scene::{Area, LidarPoint};
 use image::{RgbImage, imageops};
 
-pub fn estimate_lean(top: &Grid, ground: &Grid, photo: &RgbImage, area: &Area) -> [f64; 2] {
+pub struct Relief {
+    pub ground: Grid,
+    pub top: Grid,
+    pub top_class: Grid,
+    pub lean: [f64; 2],
+    pub lowest: f64,
+}
+
+impl Relief {
+    pub fn measure(points: &[LidarPoint], photo: &RgbImage, area: &Area) -> Self {
+        let lowest = points.iter().map(|point| point.position[2]).fold(f64::INFINITY, f64::min);
+        let mut ground = Grid::new(area, 10.0);
+        let mut top = Grid::new(area, 0.5);
+        for point in points {
+            let [x, y, z] = point.position;
+            if point.class == 2 {
+                ground.lower(x, y, z);
+            }
+            top.raise(x, y, z);
+        }
+        let mut top_class = Grid::new(area, 0.5);
+        for point in points {
+            let [x, y, z] = point.position;
+            if z >= top.at(x, y) {
+                top_class.set(x, y, point.class as f64);
+            }
+        }
+        ground.fill_holes(lowest);
+        top.fill_holes(lowest);
+        let lean = estimate_lean(&top, &ground, photo, area);
+        Self { ground, top, top_class, lean, lowest }
+    }
+
+    pub fn on_photo(&self, [x, y, z]: [f64; 3]) -> [f64; 2] {
+        let height = z - self.ground.at(x, y);
+        [x + self.lean[0] * height, y + self.lean[1] * height]
+    }
+}
+
+fn estimate_lean(top: &Grid, ground: &Grid, photo: &RgbImage, area: &Area) -> [f64; 2] {
     let step = top.cell_size();
     let roof_edges: Vec<(f64, f64, f64)> = top
         .cell_centers()

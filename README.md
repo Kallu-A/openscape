@@ -6,7 +6,10 @@ Type a French address, get a colored 3D scene of the place, in Rust, from open d
 lidar-scene "place du capitole toulouse" --radius 100
 ```
 
-The scene is written to `res/place-du-capitole-31000-toulouse.ply`, or wherever `-o` says.
+Two files land in `res/` (or wherever `-o` says):
+
+- `place-du-capitole-31000-toulouse.ply`: the LiDAR points themselves, colored, for point cloud tools.
+- `place-du-capitole-31000-toulouse.glb`: a continuous mesh for the web and game engines, the aerial photo on roofs and ground, plain shaded facades on the walls.
 
 The scene comes from the airborne laser scan of France ([LiDAR HD](https://geoservices.ign.fr/lidarhd), 10 to 50 points per square meter), colored with the aerial photo ([BD ORTHO](https://geoservices.ign.fr/bdortho), 20 cm per pixel). Both are published by IGN under the Licence Ouverte 2.0: free to use, share and sell, as long as you credit "IGN".
 
@@ -18,7 +21,8 @@ The scene comes from the airborne laser scan of France ([LiDAR HD](https://geose
 4. The aerial photo of the same square comes from the Géoplateforme WMS.
 5. The aerial photo is not taken straight down everywhere: building tops lean a little away from where the plane was. The lean is measured by sliding the roof edges found in the LiDAR over the edges seen on the photo, and kept where they match best.
 6. Each point the photo sees, the highest one at its place once the lean is applied, takes the color of its pixel. Points the photo cannot see, walls and ground under trees, get a color from their LiDAR class (facade, ground, vegetation), shaded by the way the wall faces the sun. Noise and artefact points are dropped.
-7. The scene is centered on the address, lowest point at zero, Z up, in meters, and written as a binary PLY that states it has no face, so viewers draw points and do not join them.
+7. The scene is centered on the address, lowest point at zero, in meters, and written as a binary PLY (Z up) that states it has no face, so viewers draw points and do not join them.
+8. For the GLB, the highest point of every 50 cm cell becomes a vertex of one continuous surface, holes filled from their neighbors. Steep steps on buildings become walls with their own shaded facade color; the rest is textured with the aerial photo, lean corrected. Materials are unlit: the photo already holds the sunlight. Y up, as glTF wants.
 
 No API key, no account. Everything after the download runs on your machine.
 
@@ -26,7 +30,8 @@ No API key, no account. Everything after the download runs on your machine.
 
 - [Blender](https://www.blender.org/) 4 or later: File > Import > Stanford PLY, then show the points with a Geometry Nodes "Mesh to Points" and the `Col` attribute as color.
 - [CloudCompare](https://www.cloudcompare.org/) or [MeshLab](https://www.meshlab.net/): open the file directly. Every point carries a normal, so the lighting shows the shapes; turn lighting off to see the plain photo colors.
-- Viewers made for meshes only may join the points into triangles: use one of the above.
+- Viewers made for meshes only may join the points into triangles: use one of the above for the PLY, and open the GLB anywhere else.
+- The GLB opens in any glTF viewer, in Blender (File > Import > glTF 2.0), Godot, Unity (glTFast), Unreal or Three.js.
 
 ## Requirements
 
@@ -43,7 +48,9 @@ src/range_reader.rs   reads a remote file piece by piece with HTTP range request
 src/scene.rs          LiDAR points inside the square, colored with the photo or by class
 src/grid.rs           height grids: highest point, ground level
 src/relief.rs         measures how much roofs lean on the aerial photo
-src/ply.rs            PLY export
+src/mesh.rs           continuous surface: textured roofs and ground, facade walls
+src/ply.rs            PLY export (points)
+src/glb.rs            GLB export (mesh, photo embedded)
 ```
 
 ## Limits
@@ -54,7 +61,8 @@ src/ply.rs            PLY export
 
 ## Ideas
 
-- A mesh, and GLB export for the web.
+- Straight building outlines instead of 50 cm steps, from the BD TOPO building footprints.
+- Collision mesh and lighter levels of detail for games.
 - Elevation model (MNT) for places LiDAR HD does not cover yet.
 
 ## License

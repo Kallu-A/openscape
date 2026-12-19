@@ -1,11 +1,14 @@
 mod geoplateforme;
+mod glb;
 mod grid;
+mod mesh;
 mod ply;
 mod range_reader;
 mod relief;
 mod scene;
 
 use clap::Parser;
+use relief::Relief;
 use scene::Area;
 use std::error::Error;
 use std::fs;
@@ -19,7 +22,7 @@ struct Args {
     /// Half the side of the square kept around the address, in meters
     #[arg(long, default_value_t = 100.0)]
     radius: f64,
-    /// PLY file to write, res/<address>.ply by default
+    /// PLY point cloud to write, res/<address>.ply by default; the GLB mesh goes next to it
     #[arg(short, long)]
     output: Option<PathBuf>,
 }
@@ -56,7 +59,13 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     println!("downloading the aerial photo");
     let photo = geoplateforme::aerial_photo(&area)?;
-    let scene = scene::colorize(&points, &photo, &area);
+    let relief = Relief::measure(&points, &photo.pixels, &area);
+    println!(
+        "roofs lean {:.2} m east and {:.2} m north per meter of height on the photo",
+        relief.lean[0], relief.lean[1]
+    );
+    let scene = scene::colorize(&points, &photo.pixels, &area, &relief);
+    let mesh = mesh::build(&relief, &area);
 
     let output = args
         .output
@@ -65,7 +74,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(folder)?;
     }
     ply::write(&output, &scene)?;
-    println!("wrote {}", output.display());
+    let glb_output = output.with_extension("glb");
+    glb::write(&glb_output, &mesh, &photo.jpeg)?;
+    println!("wrote {} (points) and {} (mesh)", output.display(), glb_output.display());
     Ok(())
 }
 

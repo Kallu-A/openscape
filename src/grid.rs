@@ -36,6 +36,12 @@ impl Grid {
         self.index(x, y).map_or(f64::NAN, |index| self.values[index])
     }
 
+    pub fn set(&mut self, x: f64, y: f64, value: f64) {
+        if let Some(index) = self.index(x, y) {
+            self.values[index] = value;
+        }
+    }
+
     pub fn raise(&mut self, x: f64, y: f64, z: f64) {
         if let Some(index) = self.index(x, y) {
             if self.values[index].is_nan() || self.values[index] < z {
@@ -65,6 +71,14 @@ impl Grid {
 
     pub fn cell_size(&self) -> f64 {
         self.cell
+    }
+
+    pub fn columns(&self) -> usize {
+        self.columns
+    }
+
+    pub fn rows(&self) -> usize {
+        self.rows
     }
 
     pub fn fill_holes(&mut self, fallback: f64) {
