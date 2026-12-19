@@ -5,7 +5,9 @@ use std::collections::{HashMap, VecDeque};
 type Plane = [f64; 3];
 
 const SIDES: [(i64, i64); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+const AROUND: [(i64, i64); 9] = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 0), (0, 1), (1, -1), (1, 0), (1, 1)];
 const REFITS: usize = 4;
+const SETTLING_ROUNDS: usize = 3;
 
 pub struct Chimney {
     pub low: [f64; 2],
@@ -223,7 +225,37 @@ fn find_regions(
         }
         planes.push(plane);
     }
+    settle(cells, neighbor, &mut planes, &mut labels);
     (planes, labels)
+}
+
+fn settle(
+    cells: &[[f64; 3]],
+    neighbor: &dyn Fn(usize, (i64, i64)) -> Option<usize>,
+    planes: &mut [Plane],
+    labels: &mut [Option<usize>],
+) {
+    let residual = |plane: Plane, cell: [f64; 3]| (height(plane, cell) - cell[2]).abs();
+    for _ in 0..SETTLING_ROUNDS {
+        for index in 0..cells.len() {
+            let Some(own) = labels[index] else {
+                continue;
+            };
+            let closest = AROUND
+                .iter()
+                .filter_map(|&side| neighbor(index, side).and_then(|other| labels[other]))
+                .min_by(|&a, &b| residual(planes[a], cells[index]).total_cmp(&residual(planes[b], cells[index])))
+                .unwrap_or(own);
+            labels[index] = Some(closest);
+        }
+        for (label, plane) in planes.iter_mut().enumerate() {
+            let members: Vec<[f64; 3]> =
+                (0..cells.len()).filter(|&index| labels[index] == Some(label)).map(|index| cells[index]).collect();
+            if let Some(refit) = least_squares(&members).filter(|refit| gentle(*refit)) {
+                *plane = refit;
+            }
+        }
+    }
 }
 
 fn grow(
