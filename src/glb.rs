@@ -34,7 +34,7 @@ fn glb_bytes(mesh: &Mesh, photo_jpeg: &[u8]) -> Vec<u8> {
     let image_view = add_view(&mut bin, photo_jpeg, None);
     let surfaces = [
         (&mesh.ground_positions, &mesh.ground_triangles, 0),
-        (&mesh.wall_positions, &mesh.wall_triangles, 1),
+        (&mesh.painted_positions, &mesh.painted_triangles, 1),
     ];
     for (positions, triangles, material) in surfaces {
         if positions.is_empty() || triangles.is_empty() {
@@ -64,7 +64,7 @@ fn glb_bytes(mesh: &Mesh, photo_jpeg: &[u8]) -> Vec<u8> {
         let (attribute, values, kind) = if material == 0 {
             ("TEXCOORD_0", mesh.ground_uvs.iter().flatten().copied().collect::<Vec<f32>>(), "VEC2")
         } else {
-            ("COLOR_0", mesh.wall_colors.iter().flatten().copied().collect::<Vec<f32>>(), "VEC3")
+            ("COLOR_0", mesh.painted_colors.iter().flatten().copied().collect::<Vec<f32>>(), "VEC3")
         };
         let value_bytes: Vec<u8> = values.iter().flat_map(|value| value.to_le_bytes()).collect();
         let value_view = add_view(&mut bin, &value_bytes, Some(34962));
@@ -80,7 +80,7 @@ fn glb_bytes(mesh: &Mesh, photo_jpeg: &[u8]) -> Vec<u8> {
     }
 
     let json = format!(
-        r#"{{"asset":{{"version":"2.0","generator":"lidar-scene","copyright":"IGN LiDAR HD and BD ORTHO, Licence Ouverte 2.0"}},"extensionsUsed":["KHR_materials_unlit"],"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":"scene"}}],"meshes":[{{"primitives":[{}]}}],"materials":[{{"name":"aerial photo","pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}},"metallicFactor":0,"roughnessFactor":1}},"doubleSided":true,"extensions":{{"KHR_materials_unlit":{{}}}}}},{{"name":"facades","pbrMetallicRoughness":{{"metallicFactor":0,"roughnessFactor":1}},"doubleSided":true,"extensions":{{"KHR_materials_unlit":{{}}}}}}],"textures":[{{"source":0,"sampler":0}}],"images":[{{"bufferView":{image_view},"mimeType":"image/jpeg"}}],"samplers":[{{"magFilter":9729,"minFilter":9987,"wrapS":33071,"wrapT":33071}}],"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
+        r#"{{"asset":{{"version":"2.0","generator":"lidar-scene","copyright":"IGN LiDAR HD and BD ORTHO, Licence Ouverte 2.0"}},"extensionsUsed":["KHR_materials_unlit"],"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":"scene"}}],"meshes":[{{"primitives":[{}]}}],"materials":[{{"name":"aerial photo","pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}},"metallicFactor":0,"roughnessFactor":1}},"doubleSided":true,"extensions":{{"KHR_materials_unlit":{{}}}}}},{{"name":"walls and trees","pbrMetallicRoughness":{{"metallicFactor":0,"roughnessFactor":1}},"doubleSided":true,"extensions":{{"KHR_materials_unlit":{{}}}}}}],"textures":[{{"source":0,"sampler":0}}],"images":[{{"bufferView":{image_view},"mimeType":"image/jpeg"}}],"samplers":[{{"magFilter":9729,"minFilter":9987,"wrapS":33071,"wrapT":33071}}],"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
         primitives.join(","),
         accessors.join(","),
         buffer_views.join(","),
@@ -115,9 +115,9 @@ mod tests {
             ground_positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
             ground_uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
             ground_triangles: vec![[0, 1, 2]],
-            wall_positions: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 3.0], [0.0, 1.0, 3.0]],
-            wall_colors: vec![[0.8, 0.7, 0.6]; 3],
-            wall_triangles: vec![[0, 1, 2]],
+            painted_positions: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 3.0], [0.0, 1.0, 3.0]],
+            painted_colors: vec![[0.8, 0.7, 0.6]; 3],
+            painted_triangles: vec![[0, 1, 2]],
         };
 
         let glb = glb_bytes(&mesh, &[0xFF, 0xD8, 0xFF]);

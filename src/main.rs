@@ -6,6 +6,7 @@ mod ply;
 mod range_reader;
 mod relief;
 mod scene;
+mod trees;
 
 use clap::Parser;
 use relief::Relief;
@@ -76,7 +77,7 @@ fn main() -> Result<(), Box<dyn Error>> {
          {colored} buildings with their own"
     );
     let scene = scene::colorize(&points, &photo.pixels, &area, &relief);
-    let mesh = mesh::build(&relief, &area);
+    let mesh = mesh::build(&relief, &photo.pixels, &area);
 
     let output = args
         .output

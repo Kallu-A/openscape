@@ -5,7 +5,8 @@ use image::{RgbImage, imageops};
 pub struct Relief {
     pub ground: Grid,
     pub top: Grid,
-    pub top_class: Grid,
+    pub surface: Grid,
+    pub crowns: Grid,
     pub photo_top: Grid,
     pub buildings: Grid,
     pub facade: [f64; 3],
@@ -25,27 +26,29 @@ impl Relief {
         let lowest = points.iter().map(|point| point.position[2]).fold(f64::INFINITY, f64::min);
         let mut ground = Grid::new(area, 10.0);
         let mut top = Grid::new(area, 0.5);
+        let mut surface = Grid::new(area, 0.5);
+        let mut crowns = Grid::new(area, 0.5);
         for point in points {
             let [x, y, z] = point.position;
             if point.class == 2 {
                 ground.lower(x, y, z);
             }
             top.raise(x, y, z);
-        }
-        let mut top_class = Grid::new(area, 0.5);
-        for point in points {
-            let [x, y, z] = point.position;
-            if z >= top.at(x, y) {
-                top_class.set(x, y, point.class as f64);
+            if point.class == 5 {
+                crowns.raise(x, y, z);
+            } else {
+                surface.raise(x, y, z);
             }
         }
         ground.fill_holes(lowest);
         top.fill_holes(lowest);
+        surface.fill_holes(lowest);
         let lean = estimate_lean(&top, &ground, photo, area);
         let mut relief = Self {
             ground,
             top,
-            top_class,
+            surface,
+            crowns,
             photo_top: Grid::new(area, 0.5),
             buildings: building_grid(building_outlines, area),
             facade: [200.0, 188.0, 168.0],
@@ -134,7 +137,7 @@ impl Relief {
     }
 }
 
-fn median(colors: &[[u8; 3]]) -> [f64; 3] {
+pub fn median(colors: &[[u8; 3]]) -> [f64; 3] {
     [0, 1, 2].map(|channel| {
         let mut values: Vec<u8> = colors.iter().map(|color| color[channel]).collect();
         values.sort_unstable();

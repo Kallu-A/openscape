@@ -22,7 +22,7 @@ The scene comes from the airborne laser scan of France ([LiDAR HD](https://geose
 5. The aerial photo is not taken straight down everywhere: building tops lean a little away from where the plane was. The lean is measured by sliding the roof edges found in the LiDAR over the edges seen on the photo, and kept where they match best.
 6. Each point the photo sees, the highest one at its place once the lean is applied, takes the color of its pixel. Since the plane looked a little sideways, the photo also shows the walls facing it, and their points get their real color too. Points the photo cannot see, the other walls and the ground under trees, get a color from their LiDAR class: for walls, the median color the photo shows on the walls of the same building, found with the [BD TOPO](https://geoservices.ign.fr/bdtopo) building outlines (windows and shutters weigh little), or of all the walls in the square when the photo shows too little of that building; so brick next to stone, building by building; shaded by the way the wall faces the sun. Noise and artefact points are dropped.
 7. The scene is centered on the address, lowest point at zero, in meters, and written as a binary PLY (Z up) that states it has no face, so viewers draw points and do not join them.
-8. For the GLB, the highest point of every 50 cm cell becomes a vertex of one continuous surface, holes filled from their neighbors. Walls squarely facing the plane keep the aerial photo, which shows them, unless a taller building stands in front of them on the photo; walls seen at a slant would only show stretched streaks, so they get the facade color measured on their own building, shaded by the way they face the sun. The steep sides of trees get the median color of the tree tops, darker, instead of the photo stretched down to the ground. The rest is textured with the aerial photo, lean corrected. Materials are unlit: the photo already holds the sunlight. Y up, as glTF wants.
+8. For the GLB, the highest point of every 50 cm cell, trees left aside, becomes a vertex of one continuous surface, holes filled from their neighbors: the laser goes through the leaves, so the ground under the trees is real. The surface is textured with the aerial photo, lean corrected. Steep steps become walls in the facade color measured on their own building, shaded by the way they face the sun: the photo, taken from above, would only show stretched streaks on them. Each tree top found in the LiDAR (a local peak more than 3 m above the ground) becomes a model tree, a trunk and a round crown sized from its height, colored like its own top on the photo, lighter on top. Materials are unlit: the photo already holds the sunlight. Y up, as glTF wants.
 
 No API key, no account. Everything after the download runs on your machine.
 
@@ -48,14 +48,16 @@ src/range_reader.rs   reads a remote file piece by piece with HTTP range request
 src/scene.rs          LiDAR points inside the square, colored with the photo or by class
 src/grid.rs           height grids: highest point, ground level
 src/relief.rs         measures how much roofs lean on the aerial photo
-src/mesh.rs           continuous surface: textured roofs and ground, facade walls
+src/mesh.rs           continuous surface: textured roofs and ground, facade walls, model trees
+src/trees.rs          finds the trees: peaks of the high vegetation
 src/ply.rs            PLY export (points)
 src/glb.rs            GLB export (mesh, photo embedded)
 ```
 
 ## Limits
 
-- Only the walls facing the plane get their real look, seen at a steep angle, so blurry. The others get one plain color per building. Street-level photos ([Panoramax](https://panoramax.fr)) could show them all, one day.
+- Walls get one plain color per building, not their real look: the aerial photo only sees them at a steep angle. Street-level photos ([Panoramax](https://panoramax.fr)) could show them, one day.
+- Trees are models, not their real shape: close trees in a row can merge into one.
 - The roof lean is measured once for the whole square. Where the aerial photo is stitched from two flights, part of the roofs keep a small offset.
 - Large squares get heavy fast: about 1.4 million points for `--radius 100` in a city center, 12 million for `--radius 300`.
 
