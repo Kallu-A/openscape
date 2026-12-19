@@ -30,9 +30,6 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
     let columns = surface.columns();
     let origin = [(area.min_x + area.max_x) / 2.0, (area.min_y + area.max_y) / 2.0, relief.lowest];
     let corners: Vec<[f64; 3]> = surface.cell_centers().map(|(x, y)| [x, y, surface.at(x, y)]).collect();
-    let lean = relief.lean[0].hypot(relief.lean[1]);
-    let toward_plane = (lean >= 0.15).then(|| [-relief.lean[0] / lean, -relief.lean[1] / lean]);
-    let photo_pixels_per_meter = photo.width() as f64 / (area.max_x - area.min_x);
 
     let outlines = Outlines::new(buildings);
     let styles: Vec<Style> = buildings.iter().map(|building| Style::of(Some(building))).collect();
@@ -89,26 +86,15 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
             let highest = (0..4).max_by(|&a, &b| heights[a].total_cmp(&heights[b])).unwrap_or(0);
             let rise = heights[highest] - heights.iter().copied().fold(f64::INFINITY, f64::min);
 
-            let wall = if rise > 1.5 {
+            let wall = (rise > 1.5).then(|| {
                 let [x, y, _] = corners[quad[highest]];
                 let middle = [0, 1, 2].map(|axis| quad.iter().map(|&index| corners[index][axis]).sum::<f64>() / 4.0);
                 let east = surface.at(middle[0] + 1.5, middle[1]) - surface.at(middle[0] - 1.5, middle[1]);
                 let north = surface.at(middle[0], middle[1] + 1.5) - surface.at(middle[0], middle[1] - 1.5);
                 let length = east.hypot(north);
                 let facing = (length > 0.5).then(|| [-east / length, -north / length]);
-                let photo_shows_it = match (facing, toward_plane) {
-                    (Some(facing), Some(plane)) => {
-                        let pixels_per_meter_of_height =
-                            (facing[0] * plane[0] + facing[1] * plane[1]) * lean * photo_pixels_per_meter;
-                        pixels_per_meter_of_height >= 1.5
-                            && relief.seen_on_photo(middle, surface.cell_size() / lean)
-                    }
-                    _ => false,
-                };
-                (!photo_shows_it).then_some(([x, y], middle, facing))
-            } else {
-                None
-            };
+                ([x, y], middle, facing)
+            });
 
             if let Some(([x, y], middle, facing)) = wall {
                 let building = relief.building_at(x, y);
@@ -128,14 +114,17 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
                 };
 
                 let quad_corners = quad.map(|index| placed[index]);
-                let (street_level, upper_floors) = if style.shops {
+                let foot = quad_corners.iter().map(|corner| corner[2]).fold(f64::INFINITY, f64::min);
+                let reaches_street = foot - relief.ground.at(middle[0], middle[1]) < 2.0;
+                let look = if reaches_street { style.look } else { Look { openings: Openings::Blind, ..style.look } };
+                let (street_level, upper_floors) = if style.shops && reaches_street {
                     let shopfront = Look { openings: Openings::Shopfront, ..style.look };
                     let (below, above) = split_at_height(&quad_corners, base + style.floor_height);
                     (Some((shopfront, below)), above)
                 } else {
                     (None, quad_corners.to_vec())
                 };
-                for (look, polygon) in street_level.into_iter().chain([(style.look, upper_floors)]) {
+                for (look, polygon) in street_level.into_iter().chain([(look, upper_floors)]) {
                     if polygon.len() < 3 {
                         continue;
                     }
@@ -375,40 +364,46 @@ mod tests {
         assert!(mesh.ground_triangles.len() > 5 * walls(&mesh).len());
     }
 
-    fn block_leaning_east_on_a_photo_of(pixels_per_meter: u32) -> Mesh {
+    #[test]
+    fn a_step_between_two_roofs_stays_a_blind_wall_while_the_street_facades_get_windows() {
         let area = Area::around(0.0, 0.0, 20.0);
+        let outline = vec![vec![[-6.0, -6.0], [6.0, -6.0], [6.0, 6.0], [-6.0, 6.0], [-6.0, -6.0]]];
         let mut points = Vec::new();
         for i in 0..160 {
             for j in 0..160 {
                 let x = -20.0 + (i as f64 + 0.5) * 0.25;
                 let y = -20.0 + (j as f64 + 0.5) * 0.25;
-                let inside = x.abs() < 5.0 && y.abs() < 5.0;
-                let (z, class) = if inside { (10.0, 6) } else { (0.0, 2) };
+                let inside = x.abs() < 6.0 && y.abs() < 6.0;
+                let (z, class) = match (inside, x < 0.0) {
+                    (true, true) => (15.0, 6),
+                    (true, false) => (9.0, 6),
+                    _ => (0.0, 2),
+                };
                 points.push(LidarPoint { position: [x, y, z], class });
             }
         }
-        let side = 40 * pixels_per_meter;
-        let photo = RgbImage::from_fn(side, side, |column, row| {
-            let x = -20.0 + (column as f64 + 0.5) / pixels_per_meter as f64;
-            let y = 20.0 - (row as f64 + 0.5) / pixels_per_meter as f64;
-            if (x - 2.0).abs() < 5.0 && y.abs() < 5.0 { Rgb([255, 255, 255]) } else { Rgb([0, 0, 0]) }
-        });
-        build(&Relief::measure(&points, &photo, &[], &area), &photo, &[], &area)
-    }
+        let photo = RgbImage::from_pixel(160, 160, Rgb([200, 200, 200]));
+        let flats = Building {
+            rings: outline,
+            usage: "Résidentiel".to_string(),
+            floors: Some(3.0),
+            height: Some(9.0),
+            ..Building::default()
+        };
+        let buildings = [flats];
 
-    #[test]
-    fn walls_the_photo_shows_sharp_enough_keep_it_and_the_others_get_the_facade_texture() {
-        let mesh = block_leaning_east_on_a_photo_of(10);
+        let mesh = build(&Relief::measure(&points, &photo, &buildings, &area), &photo, &buildings, &area);
 
-        assert!(walls(&mesh).iter().any(|position| position[0] > 4.0));
-        assert!(walls(&mesh).iter().all(|position| position[0] > -4.0 || position[1].abs() > 3.0));
-    }
-
-    #[test]
-    fn a_wall_the_photo_only_shows_as_a_thin_strip_gets_the_facade_texture() {
-        let mesh = block_leaning_east_on_a_photo_of(5);
-
-        assert!(walls(&mesh).iter().any(|position| position[0] < -4.0 && position[1].abs() < 3.0));
+        let heights = |openings: Openings| -> Vec<f32> {
+            mesh.facades
+                .iter()
+                .filter(|facade| facade.look.openings == openings)
+                .flat_map(|facade| facade.positions.iter().map(|position| position[2]))
+                .collect()
+        };
+        let blind = heights(Openings::Blind);
+        assert!(!blind.is_empty() && blind.iter().all(|&z| z > 8.9));
+        assert!(heights(Openings::Windows).iter().any(|&z| z < 1.0));
     }
 
     #[test]

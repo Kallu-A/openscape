@@ -32,7 +32,7 @@ fn flattened(cells: &[[f64; 3]]) -> Vec<[f64; 3]> {
                 .map(|&plane| height(plane, cell))
                 .min_by(|a, b| (a - z).abs().total_cmp(&(b - z).abs()));
             match closest {
-                Some(roof) if (roof - z).abs() < 0.8 => [x, y, roof],
+                Some(roof) if (roof - z).abs() < 0.4 => [x, y, roof],
                 _ => [x, y, z],
             }
         })

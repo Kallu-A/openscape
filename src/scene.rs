@@ -93,7 +93,7 @@ pub fn lift_shadows(photo: &RgbImage) -> RgbImage {
         let luminance = 0.299 * red + 0.587 * green + 0.114 * blue;
         let lift = 0.25 * (1.0 - luminance).powi(4);
         pixel.0 = [red, green, blue].map(|channel| {
-            let lifted = if luminance > 0.01 { channel * (luminance + lift) / luminance } else { channel + lift };
+            let lifted = luminance + lift + (channel - luminance) * (1.0 - 2.0 * lift);
             (lifted * 255.0).round().clamp(0.0, 255.0) as u8
         });
     }
@@ -158,7 +158,7 @@ mod tests {
     }
 
     #[test]
-    fn a_street_in_shadow_gets_lighter_while_a_sunny_roof_keeps_its_color() {
+    fn a_bluish_shadow_gets_lighter_without_turning_bluer_while_a_sunny_roof_keeps_its_color() {
         let mut photo = RgbImage::new(2, 1);
         photo.put_pixel(0, 0, Rgb([30, 30, 40]));
         photo.put_pixel(1, 0, Rgb([200, 120, 90]));
@@ -166,7 +166,7 @@ mod tests {
         let lifted = lift_shadows(&photo);
 
         let shadow = lifted.get_pixel(0, 0).0;
-        assert!(shadow[0] > 50 && shadow[2] > shadow[0]);
+        assert!(shadow[0] > 50 && shadow[2] > shadow[0] && shadow[2] - shadow[0] <= 10);
         let roof = lifted.get_pixel(1, 0).0;
         assert!(roof.iter().zip([200, 120, 90]).all(|(&lifted, original)| lifted.abs_diff(original) <= 5));
     }
