@@ -1,8 +1,10 @@
+mod building;
+mod country;
 mod facades;
 mod geometry;
-mod geoplateforme;
 mod glb;
 mod grid;
+mod http;
 mod mesh;
 mod outlines;
 mod ply;
@@ -13,11 +15,11 @@ mod scene;
 mod stand_in;
 mod trees;
 
+use building::Building;
 use clap::Parser;
-use geoplateforme::{Building, Place};
+use country::{Country, Place};
 use image::RgbImage;
-use mesh::Mesh;
-use rayon::prelude::*;
+use mesh::{Mesh, Provenance};
 use relief::Relief;
 use scene::{Area, ColoredPoint, LidarPoint};
 use std::fs;
@@ -34,6 +36,9 @@ const TILE_SIZE: f32 = 200.0;
 struct Args {
     /// Address or place, for example "place du capitole toulouse"
     address: String,
+    /// Country whose open data sources to use
+    #[arg(long, default_value = "fr")]
+    country: String,
     /// Half the side of the square kept around the address, in meters
     #[arg(long, default_value_t = 100.0)]
     radius: f64,
@@ -56,19 +61,21 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    let country = country::named(&args.country)?;
+    let country = country.as_ref();
 
-    let place = geoplateforme::locate(&args.address)?;
-    println!("{} (Lambert-93 {:.0}, {:.0})", place.label, place.x, place.y);
+    let place = country.locate(&args.address)?;
+    println!("{} ({} {:.0}, {:.0})", place.label, country.coordinates(), place.x, place.y);
     let area = Area::around(place.x, place.y, args.radius);
 
-    let buildings = or_nothing(geoplateforme::buildings(&area), "no building outlines, one facade color for all");
+    let buildings = or_nothing(country.buildings(&area), "no building outlines, one facade color for all");
     println!("{} building outlines", buildings.len());
-    let points = read_points(&area, &buildings)?;
+    let points = read_points(country, &area, &buildings)?;
     report_points(&points);
 
     println!("downloading the aerial photo");
-    let photo = scene::lift_shadows(&geoplateforme::aerial_photo(&area, PHOTO_RESOLUTION)?);
-    let water = or_nothing(geoplateforme::water(&area), "no water outlines");
+    let photo = scene::lift_shadows(&country.aerial_photo(&area, PHOTO_RESOLUTION)?);
+    let water = or_nothing(country.water(&area), "no water outlines");
     println!("{} water surfaces", water.len());
     let mut relief = Relief::measure(&points, &photo, &buildings, &area);
     relief.lay_water(&water);
@@ -76,8 +83,13 @@ fn main() -> Result<()> {
 
     let scene = scene::colorize(&points, &photo, &area, &relief);
     let mut mesh = mesh::build(&relief, &photo, &buildings, &area);
+    mesh.provenance = Provenance {
+        country: country.code().to_string(),
+        coordinates: country.coordinates().to_string(),
+        credit: country.credit().to_string(),
+    };
     if !args.no_horizon {
-        add_landscape(&mut mesh, &place, &area, args.radius, args.winter);
+        add_landscape(country, &mut mesh, &place, &area, args.radius, args.winter);
     }
     if args.night {
         mesh.turn_to_night();
@@ -98,25 +110,19 @@ fn or_nothing<T>(found: Result<Vec<T>>, warning: &str) -> Vec<T> {
     })
 }
 
-fn read_points(area: &Area, buildings: &[Building]) -> Result<Vec<LidarPoint>> {
-    let tiles = geoplateforme::lidar_tiles(area)?;
-    let points: Vec<LidarPoint> = if tiles.is_empty() {
-        println!(
-            "LiDAR HD does not cover this place yet: ground from the RGE ALTI terrain model, \
-             buildings raised to their BD TOPO height with flat roofs, trees sown in the BD TOPO woods"
-        );
-        let terrain = geoplateforme::terrain(area, STAND_IN_TERRAIN_CELL)?;
-        let vegetation = or_nothing(geoplateforme::vegetation(area), "no vegetation outlines");
-        stand_in::points(area, &terrain, buildings, &vegetation)
-    } else {
-        for url in &tiles {
-            println!("reading {url}");
-        }
-        let read: Vec<Vec<LidarPoint>> = tiles.par_iter().map(|url| scene::read_points(url, area)).collect::<Result<_>>()?;
-        read.into_iter().flatten().collect()
-    };
+fn read_points(country: &dyn Country, area: &Area, buildings: &[Building]) -> Result<Vec<LidarPoint>> {
+    let mut points = country.lidar(area)?;
     if points.is_empty() {
-        return Err("no LiDAR point in this area".into());
+        println!(
+            "no LiDAR here yet: ground from the terrain model, buildings raised to their recorded height \
+             with flat roofs, trees sown in the woods"
+        );
+        let terrain = country.terrain(area, STAND_IN_TERRAIN_CELL)?;
+        let vegetation = or_nothing(country.vegetation(area), "no vegetation outlines");
+        points = stand_in::points(area, &terrain, buildings, &vegetation);
+    }
+    if points.is_empty() {
+        return Err("no point at all in this area".into());
     }
     Ok(points)
 }
@@ -144,14 +150,15 @@ fn report_relief(relief: &Relief) {
     println!("{} lamp posts, {} chimney stacks", relief.lamps.len(), relief.chimneys.len());
 }
 
-fn add_landscape(mesh: &mut Mesh, place: &Place, area: &Area, radius: f64, winter: bool) {
+fn add_landscape(country: &dyn Country, mesh: &mut Mesh, place: &Place, area: &Area, radius: f64, winter: bool) {
     println!("downloading the landscape {radius:.0} m around");
     let wide = Area::around(place.x, place.y, 2.0 * radius);
     let side = 4.0 * radius;
     let terrain_cell = (side / 160.0).clamp(1.0, 25.0);
     let photo_resolution = (side / 2000.0).clamp(1.0, 5.0);
-    let landscape = geoplateforme::terrain(&wide, terrain_cell)
-        .and_then(|terrain| Ok((terrain, scene::lift_shadows(&geoplateforme::aerial_photo(&wide, photo_resolution)?))));
+    let landscape = country
+        .terrain(&wide, terrain_cell)
+        .and_then(|terrain| Ok((terrain, scene::lift_shadows(&country.aerial_photo(&wide, photo_resolution)?))));
     match landscape {
         Ok((terrain, photo)) => {
             let photo = if winter { scene::snow(&photo) } else { photo };
@@ -169,7 +176,7 @@ fn write_outputs(args: &Args, place: &Place, scene: &[ColoredPoint], mesh: Mesh,
     if let Some(folder) = output.parent() {
         fs::create_dir_all(folder)?;
     }
-    ply::write(&output, scene)?;
+    ply::write(&output, scene, &mesh.provenance.credit)?;
 
     let stem = output.file_stem().unwrap_or_default().to_string_lossy();
     let night = if args.night { "-night" } else { "" };
@@ -200,6 +207,7 @@ fn write_tiles(folder: &Path, mut mesh: Mesh, photo: &RgbImage) -> Result<usize>
             let landscape = Mesh {
                 horizon: Some(horizon),
                 origin: mesh.origin,
+                provenance: mesh.provenance.clone(),
                 night: mesh.night,
                 winter: mesh.winter,
                 ..Mesh::default()
@@ -215,6 +223,8 @@ fn write_tiles(folder: &Path, mut mesh: Mesh, photo: &RgbImage) -> Result<usize>
         "horizon": horizon,
         "night": mesh.night,
         "winter": mesh.winter,
+        "country": mesh.provenance.country,
+        "coordinates": mesh.provenance.coordinates,
         "origin": [mesh.origin[0], mesh.origin[1]],
         "lowest": mesh.origin[2],
     });

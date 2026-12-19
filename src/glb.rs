@@ -324,6 +324,8 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
     let extras = serde_json::json!({
         "night": mesh.night,
         "winter": mesh.winter,
+        "country": mesh.provenance.country,
+        "coordinates": mesh.provenance.coordinates,
         "origin": [mesh.origin[0], mesh.origin[1]],
         "lowest": mesh.origin[2],
         "buildings": mesh.footprints.iter().map(|footprint| serde_json::json!({
@@ -336,8 +338,9 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
             "height": footprint.height,
         })).collect::<Vec<_>>(),
     });
+    let credit = serde_json::Value::from(mesh.provenance.credit.as_str());
     let json = format!(
-        r#"{{"asset":{{"version":"2.0","generator":"openscape","copyright":"IGN LiDAR HD, RGE ALTI, BD ORTHO and BD TOPO, Licence Ouverte 2.0"}},"extensionsUsed":["KHR_materials_unlit","KHR_mesh_quantization","KHR_texture_transform"],"extensionsRequired":["KHR_mesh_quantization","KHR_texture_transform"],"scene":0,"scenes":[{{"nodes":[0],"extras":{extras}}}],"nodes":[{{"mesh":0,"name":"scene","scale":[{scale},{scale},{scale}]}}],"meshes":[{{"primitives":[{}]}}],"materials":[{}],"textures":[{}],"images":[{}],"samplers":[{{"magFilter":9729,"minFilter":9987,"wrapS":33071,"wrapT":33071}},{{"magFilter":9729,"minFilter":9987,"wrapS":10497,"wrapT":10497}}],"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
+        r#"{{"asset":{{"version":"2.0","generator":"openscape","copyright":{credit}}},"extensionsUsed":["KHR_materials_unlit","KHR_mesh_quantization","KHR_texture_transform"],"extensionsRequired":["KHR_mesh_quantization","KHR_texture_transform"],"scene":0,"scenes":[{{"nodes":[0],"extras":{extras}}}],"nodes":[{{"mesh":0,"name":"scene","scale":[{scale},{scale},{scale}]}}],"meshes":[{{"primitives":[{}]}}],"materials":[{}],"textures":[{}],"images":[{}],"samplers":[{{"magFilter":9729,"minFilter":9987,"wrapS":33071,"wrapT":33071}},{{"magFilter":9729,"minFilter":9987,"wrapS":10497,"wrapT":10497}}],"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
         primitives.join(","),
         materials.join(","),
         textures.join(","),
@@ -368,7 +371,8 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::facades::{Look, Material, Openings};
+    use crate::building::Material;
+    use crate::facades::{Look, Openings};
     use crate::mesh::{FacadeSurface, Footprint};
 
     fn square_on(photo_side: u32) -> (Mesh, RgbImage) {

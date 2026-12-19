@@ -127,7 +127,7 @@ scene.add(sky);
 const world = new THREE.Group();
 scene.add(world);
 let buildings = [];
-let info = { origin: null, night: false, winter: false };
+let info = { origin: null, country: null, night: false, winter: false };
 let hasHorizon = false;
 let haze = false;
 let edgeShown = true;
@@ -167,7 +167,7 @@ function reset() {
   hasHorizon = false;
   drawEdge();
   buildings = [];
-  info = { origin: null, night: false, winter: false };
+  info = { origin: null, country: null, night: false, winter: false };
   hasHorizon = false;
   framed = false;
   triangles = 0;
@@ -178,6 +178,7 @@ function reset() {
 function takeInfo(source) {
   info = {
     origin: source.origin ?? info.origin,
+    country: source.country || info.country || 'fr',
     night: source.night ?? info.night,
     winter: source.winter ?? info.winter,
   };
@@ -580,6 +581,14 @@ const pin = new THREE.Mesh(new THREE.ConeGeometry(1.2, 4, 16), new THREE.MeshBas
 pin.rotation.x = Math.PI;
 pin.visible = false;
 scene.add(pin);
+const GEOCODERS = {
+  fr: async (text) => {
+    const answer = await (await fetch(`https://data.geopf.fr/geocodage/search?q=${encodeURIComponent(text)}&limit=1`)).json();
+    const found = answer.features?.[0];
+    return found && { label: found.properties.label, x: found.properties.x, y: found.properties.y };
+  },
+};
+
 panel.search.addEventListener('submit', async (event) => {
   event.preventDefault();
   const text = panel.address.value.trim();
@@ -587,18 +596,22 @@ panel.search.addEventListener('submit', async (event) => {
     panel.status.textContent = info.origin ? 'Type an address first.' : 'This scene does not say where it is.';
     return;
   }
+  const geocode = GEOCODERS[info.country];
+  if (!geocode) {
+    panel.status.textContent = `No address search for this country (${info.country}) yet.`;
+    return;
+  }
   try {
-    const answer = await (await fetch(`https://data.geopf.fr/geocodage/search?q=${encodeURIComponent(text)}&limit=1`)).json();
-    const found = answer.features?.[0];
+    const found = await geocode(text);
     if (!found) {
       panel.status.textContent = `No address matches "${text}".`;
       return;
     }
-    const east = found.properties.x - info.origin[0];
-    const north = found.properties.y - info.origin[1];
+    const east = found.x - info.origin[0];
+    const north = found.y - info.origin[1];
     const box = new THREE.Box3().setFromObject(world);
     if (east < box.min.x || east > box.max.x || -north < box.min.z || -north > box.max.z) {
-      panel.status.textContent = `${found.properties.label} is outside this scene.`;
+      panel.status.textContent = `${found.label} is outside this scene.`;
       return;
     }
     const ground = groundBelow(east, -north, box.max.y + 10) ?? 0;
@@ -613,7 +626,7 @@ panel.search.addEventListener('submit', async (event) => {
       toTarget: spot,
       toCamera: spot.clone().add(new THREE.Vector3(45, 40, 45)),
     };
-    panel.status.textContent = found.properties.label;
+    panel.status.textContent = found.label;
   } catch (error) {
     panel.status.textContent = `The address search failed: ${error.message}`;
   }

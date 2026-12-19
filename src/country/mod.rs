@@ -1,0 +1,57 @@
+mod france;
+
+use crate::building::Building;
+use crate::geometry::Ring;
+use crate::grid::Grid;
+use crate::scene::{Area, LidarPoint};
+use image::RgbImage;
+
+pub struct Place {
+    pub label: String,
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cover {
+    Trees,
+    Conifers,
+    Open,
+}
+
+pub struct Vegetation {
+    pub cover: Cover,
+    pub rings: Vec<Ring>,
+}
+
+pub trait Country: Sync {
+    fn code(&self) -> &'static str;
+    fn coordinates(&self) -> &'static str;
+    fn credit(&self) -> &'static str;
+    fn locate(&self, address: &str) -> crate::Result<Place>;
+    fn lidar(&self, area: &Area) -> crate::Result<Vec<LidarPoint>>;
+    fn aerial_photo(&self, area: &Area, meters_per_pixel: f64) -> crate::Result<RgbImage>;
+    fn terrain(&self, area: &Area, cell: f64) -> crate::Result<Grid>;
+    fn buildings(&self, area: &Area) -> crate::Result<Vec<Building>>;
+    fn water(&self, area: &Area) -> crate::Result<Vec<Vec<Ring>>>;
+    fn vegetation(&self, area: &Area) -> crate::Result<Vec<Vegetation>>;
+}
+
+pub fn named(name: &str) -> crate::Result<Box<dyn Country>> {
+    match name.to_lowercase().as_str() {
+        "fr" | "france" => Ok(Box::new(france::France)),
+        other => Err(format!("no data sources for the country \"{other}\" yet, only fr (France)").into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_country_is_found_by_its_code_or_name_and_an_unknown_one_is_refused() {
+        assert_eq!(named("FR").unwrap().code(), "fr");
+        assert_eq!(named("France").unwrap().code(), "fr");
+        assert!(named("atlantis").is_err());
+    }
+}

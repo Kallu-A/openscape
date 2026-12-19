@@ -1,6 +1,6 @@
-use crate::facades::{Look, Material, Openings, Style};
+use crate::building::{Building, Material};
+use crate::facades::{Look, Openings, Style};
 use crate::geometry::noise;
-use crate::geoplateforme::Building;
 use crate::grid::Grid;
 use crate::outlines::Outlines;
 use crate::relief::{Lamp, Relief, median};
@@ -28,8 +28,16 @@ pub struct Mesh {
     pub crowns: Vec<Crown>,
     pub horizon: Option<Horizon>,
     pub origin: [f64; 3],
+    pub provenance: Provenance,
     pub night: bool,
     pub winter: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct Provenance {
+    pub country: String,
+    pub coordinates: String,
+    pub credit: String,
 }
 
 #[derive(Clone)]
@@ -102,7 +110,13 @@ impl Mesh {
     pub fn split(&self, size: f32) -> Vec<([i32; 2], Mesh)> {
         let key = |[east, north, _]: [f32; 3]| [(east / size).floor() as i32, (north / size).floor() as i32];
         let mut tiles: BTreeMap<[i32; 2], Mesh> = BTreeMap::new();
-        let blank = || Mesh { origin: self.origin, night: self.night, winter: self.winter, ..Mesh::default() };
+        let blank = || Mesh {
+            origin: self.origin,
+            provenance: self.provenance.clone(),
+            night: self.night,
+            winter: self.winter,
+            ..Mesh::default()
+        };
 
         for (place, (vertices, triangles)) in share_out(&self.ground_triangles, &self.ground_positions, key) {
             let tile = tiles.entry(place).or_insert_with(blank);
@@ -853,6 +867,7 @@ fn add_crown_lobe(mesh: &mut Mesh, center: [f64; 3], radius: f64, depth: f64, co
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::building::Kind;
     use crate::scene::LidarPoint;
     use image::Rgb;
 
@@ -985,7 +1000,7 @@ mod tests {
         let photo = RgbImage::from_pixel(160, 160, Rgb([200, 200, 200]));
         let flats = Building {
             rings: outline,
-            usage: "Résidentiel".to_string(),
+            kind: Kind::Home,
             floors: Some(3.0),
             height: Some(9.0),
             ..Building::default()
@@ -1055,7 +1070,7 @@ mod tests {
         let photo = RgbImage::from_pixel(160, 160, Rgb([200, 200, 200]));
         let block = Building {
             rings: outline,
-            usage: "Résidentiel".to_string(),
+            kind: Kind::Home,
             floors: Some(5.0),
             height: Some(15.0),
             ..Building::default()
@@ -1094,7 +1109,7 @@ mod tests {
         let photo = RgbImage::from_pixel(160, 160, Rgb([200, 200, 200]));
         let shop = Building {
             rings: outline,
-            usage: "Commercial et services".to_string(),
+            kind: Kind::Shop,
             floors: Some(3.0),
             height: Some(9.0),
             ..Building::default()

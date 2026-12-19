@@ -1,6 +1,6 @@
 use crate::facades::Style;
 use crate::geometry::{Ring, bounds, encloses};
-use crate::geoplateforme::Building;
+use crate::building::Building;
 use crate::grid::{FINE_CELL, Grid};
 use crate::roofs::{self, Chimney};
 use crate::scene::{Area, LidarPoint, photo_color};

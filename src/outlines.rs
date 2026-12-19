@@ -1,4 +1,4 @@
-use crate::geoplateforme::Building;
+use crate::building::Building;
 use std::collections::HashMap;
 
 pub struct Outlines {

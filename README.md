@@ -1,6 +1,6 @@
 # openscape
 
-Type an address, get a textured 3D scene of the place, in Rust, from open data only: the airborne laser scan for the shapes, the aerial photo for the colors, the building database for the facades. It covers France today, from IGN data; the sources are meant to become pluggable, one country at a time.
+Type an address, get a textured 3D scene of the place, in Rust, from open data only: the airborne laser scan for the shapes, the aerial photo for the colors, the building database for the facades. It covers France today, from IGN data, and each country's sources plug in behind one trait (see [Adding a country](#adding-a-country)).
 
 ```sh
 openscape "place du capitole toulouse" --radius 100
@@ -9,7 +9,7 @@ openscape "place du capitole toulouse" --radius 100 --winter
 openscape "place du capitole toulouse" --radius 500 --tiles --no-horizon
 ```
 
-`--night` and `--winter` can go together; `--no-horizon` leaves out the landscape around; `--tiles` writes the scene as 200 m tiles plus a `scene.json` the viewer loads progressively, nearest first, instead of one GLB.
+`--country` picks the country whose data sources to use (`fr`, the default, is the only one so far); `--night` and `--winter` can go together; `--no-horizon` leaves out the landscape around; `--tiles` writes the scene as 200 m tiles plus a `scene.json` the viewer loads progressively, nearest first, instead of one GLB.
 
 Two files land in `res/` (or wherever `-o` says):
 
@@ -68,7 +68,10 @@ Build with `--release`: the debug build is many times slower on the roof fitting
 
 ```text
 src/main.rs           command line, the steps from address to files
-src/geoplateforme.rs  IGN services: geocoder, LiDAR tile index, aerial photo, terrain model, building, water and vegetation outlines
+src/country/mod.rs    the Country trait every country's data sources implement, and the list of countries
+src/country/france.rs France: IGN geocoder, LiDAR HD, BD ORTHO, RGE ALTI and BD TOPO, read into the generic model
+src/building.rs       the generic building: outline, kind, floors, height, wall material
+src/http.rs           HTTP requests retried while a service is busy
 src/geometry.rs       rings: bounds, point in polygon, repeatable noise
 src/range_reader.rs   reads a remote file piece by piece with HTTP range requests
 src/scene.rs          LiDAR points inside the square, colored with the photo or by class
@@ -94,6 +97,18 @@ The LiDAR tiles and the photo tiles download in parallel, and the heavy steps (r
 - Where a BD TOPO outline and the LiDAR roof edge disagree by more than a meter, the steps stay.
 - The roof lean is measured once for the whole square. Where the aerial photo is stitched from two flights, part of the roofs keep a small offset.
 - Large squares get heavy fast: about 1.4 million points for `--radius 100` in a city center, 12 million for `--radius 300`.
+
+## Adding a country
+
+Everything that depends on a country sits behind the `Country` trait in `src/country/mod.rs`: find an address, read the LiDAR points of a square (an empty list when there are none, and the scene falls back to the terrain model), fetch the aerial photo and the terrain model, and list the buildings, water surfaces and vegetation. The rest of the chain works in meters around the address and knows no country.
+
+1. Write `src/country/<country>.rs` with a unit struct implementing `Country`. Work in the country's own projected coordinate system, in meters (such as Lambert-93 for France), and say which one in `coordinates`.
+2. Read the national building database into the generic `Building`: its `Kind` (home, shop, works, worship, monument, shed), floors, height and wall `Material`, keeping the source's own words in `nature` and `usage` for the viewer. Read vegetation into a `Cover` (trees, conifers, open ground).
+3. Give the data credit the license asks for in `credit`; it lands in the GLB and PLY files.
+4. Register the country by its code in `country::named`, so that `--country <code>` picks it.
+5. In `viewer/index.html`, add the country's geocoder to `GEOCODERS`, under the same code, returning coordinates in the same system.
+
+`src/country/france.rs` is the worked example.
 
 ## Ideas
 

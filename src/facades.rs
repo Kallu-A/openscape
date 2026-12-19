@@ -1,4 +1,4 @@
-use crate::geoplateforme::Building;
+use crate::building::{Building, Kind, Material};
 use image::{Rgb, RgbImage};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -24,15 +24,6 @@ impl Openings {
             _ => (1, 1),
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Material {
-    Brick,
-    Stone,
-    Concrete,
-    Wood,
-    Render,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -75,25 +66,14 @@ impl Style {
                 mansard: false,
             };
         };
-        let worship = building.usage == "Religieux" || matches!(building.nature.as_str(), "Eglise" | "Chapelle");
-        let monument = worship
-            || matches!(
-                building.nature.as_str(),
-                "Tour, donjon" | "Château" | "Arc de triomphe" | "Monument" | "Fort, blockhaus, casemate"
-            );
-        let shed = building.light || building.usage == "Annexe";
-        let works = building.nature == "Industriel, agricole ou commercial"
-            || matches!(building.usage.as_str(), "Industriel" | "Agricole" | "Sportif");
-        let openings = if worship {
-            Openings::Lancets
-        } else if monument || shed {
-            Openings::Blind
-        } else if works {
-            Openings::HighBand
-        } else if building.floors.is_some() || building.height.is_none_or(|height| height > 6.0) {
-            Openings::Windows
-        } else {
-            Openings::Blind
+        let openings = match building.kind {
+            Kind::Worship => Openings::Lancets,
+            Kind::Monument | Kind::Shed => Openings::Blind,
+            Kind::Works => Openings::HighBand,
+            Kind::Home | Kind::Shop if building.floors.is_some() || building.height.is_none_or(|height| height > 6.0) => {
+                Openings::Windows
+            }
+            Kind::Home | Kind::Shop => Openings::Blind,
         };
         let floor_height = match (openings, building.height, building.floors) {
             (Openings::Lancets, _, _) => 12.0,
@@ -101,16 +81,10 @@ impl Style {
             (_, Some(height), Some(floors)) if floors >= 1.0 => (height / floors).clamp(2.5, 4.5),
             _ => 3.0,
         };
-        let material = match building.wall_material {
-            Some(1 | 2) => Material::Stone,
-            Some(3 | 5) => Material::Concrete,
-            Some(4) => Material::Brick,
-            Some(6) => Material::Wood,
-            _ if monument => Material::Stone,
-            _ => Material::Render,
-        };
-        let shops = openings == Openings::Windows
-            && (building.usage == "Commercial et services" || building.floors.unwrap_or(0.0) >= 4.0);
+        let stone_built = matches!(building.kind, Kind::Worship | Kind::Monument);
+        let material = building.material.unwrap_or(if stone_built { Material::Stone } else { Material::Render });
+        let shops =
+            openings == Openings::Windows && (building.kind == Kind::Shop || building.floors.unwrap_or(0.0) >= 4.0);
         let mansard =
             openings == Openings::Windows && building.floors.unwrap_or(0.0) >= 4.0 && material != Material::Concrete;
 
@@ -316,14 +290,14 @@ mod tests {
     #[test]
     fn a_block_of_flats_gets_windows_one_row_per_floor_and_a_church_gets_tall_stone_lancets() {
         let flats = Building {
-            usage: "Résidentiel".to_string(),
+            kind: Kind::Home,
             floors: Some(5.0),
             height: Some(16.0),
-            wall_material: Some(4),
+            material: Some(Material::Brick),
             ..Building::default()
         };
-        let church = Building { nature: "Eglise".to_string(), height: Some(30.0), ..Building::default() };
-        let shed = Building { light: true, height: Some(3.0), ..Building::default() };
+        let church = Building { kind: Kind::Worship, height: Some(30.0), ..Building::default() };
+        let shed = Building { kind: Kind::Shed, height: Some(3.0), ..Building::default() };
 
         let flats = Style::of(Some(&flats));
         let church = Style::of(Some(&church));
@@ -343,9 +317,9 @@ mod tests {
 
     #[test]
     fn a_city_block_or_a_shop_gets_shopfronts_on_its_ground_floor_but_a_house_does_not() {
-        let block = Building { usage: "Résidentiel".to_string(), floors: Some(5.0), ..Building::default() };
-        let shop = Building { usage: "Commercial et services".to_string(), floors: Some(2.0), ..Building::default() };
-        let house = Building { usage: "Résidentiel".to_string(), floors: Some(2.0), ..Building::default() };
+        let block = Building { kind: Kind::Home, floors: Some(5.0), ..Building::default() };
+        let shop = Building { kind: Kind::Shop, floors: Some(2.0), ..Building::default() };
+        let house = Building { kind: Kind::Home, floors: Some(2.0), ..Building::default() };
 
         assert!(Style::of(Some(&block)).shops);
         assert!(Style::of(Some(&shop)).shops);

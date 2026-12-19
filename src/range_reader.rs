@@ -1,4 +1,4 @@
-use crate::geoplateforme::call;
+use crate::http::call;
 use std::io::{self, Read, Seek, SeekFrom};
 
 pub struct RangeReader {

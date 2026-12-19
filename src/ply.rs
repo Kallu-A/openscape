@@ -3,18 +3,18 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
-pub fn write(path: &Path, points: &[ColoredPoint]) -> io::Result<()> {
+pub fn write(path: &Path, points: &[ColoredPoint], credit: &str) -> io::Result<()> {
     let mut file = BufWriter::new(File::create(path)?);
-    write_to(&mut file, points)?;
+    write_to(&mut file, points, credit)?;
     file.flush()
 }
 
-fn write_to(out: &mut impl Write, points: &[ColoredPoint]) -> io::Result<()> {
+fn write_to(out: &mut impl Write, points: &[ColoredPoint], credit: &str) -> io::Result<()> {
     write!(
         out,
         "ply\n\
          format binary_little_endian 1.0\n\
-         comment Data: IGN LiDAR HD and BD ORTHO, Licence Ouverte 2.0\n\
+         comment Data: {credit}\n\
          element vertex {}\n\
          property float x\n\
          property float y\n\
@@ -51,7 +51,7 @@ mod tests {
         ];
         let mut bytes = Vec::new();
 
-        write_to(&mut bytes, &points).unwrap();
+        write_to(&mut bytes, &points, "IGN").unwrap();
 
         let header_end = bytes.windows(11).position(|window| window == b"end_header\n").unwrap() + 11;
         let header = String::from_utf8_lossy(&bytes[..header_end]);
@@ -63,7 +63,7 @@ mod tests {
     fn the_file_states_it_has_no_face_so_viewers_do_not_join_the_points() {
         let mut bytes = Vec::new();
 
-        write_to(&mut bytes, &[]).unwrap();
+        write_to(&mut bytes, &[], "IGN").unwrap();
 
         assert!(String::from_utf8_lossy(&bytes).contains("element face 0\n"));
     }

@@ -1,5 +1,6 @@
+use crate::building::Building;
+use crate::country::{Cover, Vegetation};
 use crate::geometry::{bounds, encloses, noise};
-use crate::geoplateforme::{Building, Vegetation};
 use crate::grid::{FINE_CELL, Grid};
 use crate::scene::{Area, LidarPoint};
 
@@ -39,8 +40,8 @@ pub fn points(area: &Area, terrain: &Grid, buildings: &[Building], vegetation: &
         })
         .collect();
 
-    for zone in vegetation.iter().filter(|zone| !matches!(zone.nature.as_str(), "Haie" | "Vigne" | "Lande ligneuse")) {
-        let conifers = zone.nature.contains("conifères");
+    for zone in vegetation.iter().filter(|zone| zone.cover != Cover::Open) {
+        let conifers = zone.cover == Cover::Conifers;
         let (low, high) = bounds(&zone.rings);
         let mut x = (low[0] / TREE_SPACING).floor() * TREE_SPACING;
         while x <= high[0] {
@@ -114,12 +115,12 @@ mod tests {
     }
 
     #[test]
-    fn a_wood_grows_trees_but_a_hedge_does_not() {
+    fn a_wood_grows_trees_but_open_ground_does_not() {
         let area = Area::around(0.0, 0.0, 30.0);
         let terrain = sloping_terrain(&area);
         let square = vec![vec![[-20.0, -20.0], [20.0, -20.0], [20.0, 20.0], [-20.0, 20.0], [-20.0, -20.0]]];
-        let wood = Vegetation { nature: "Bois".to_string(), rings: square.clone() };
-        let hedge = Vegetation { nature: "Haie".to_string(), rings: square };
+        let wood = Vegetation { cover: Cover::Trees, rings: square.clone() };
+        let hedge = Vegetation { cover: Cover::Open, rings: square };
 
         let crowns = |zone: Vegetation| points(&area, &terrain, &[], &[zone]).iter().filter(|point| point.class == 5).count();
 
