@@ -43,9 +43,6 @@ impl Country for France {
                 .filter_map(|feature| feature["properties"]["url_npl"].as_str())
                 .map(|url| url.replacen("http://", "https://", 1))
                 .collect();
-        for url in &tiles {
-            println!("reading {url}");
-        }
         let read: Vec<Vec<LidarPoint>> = tiles
             .par_iter()
             .map(|url| scene::read_points(url, area))

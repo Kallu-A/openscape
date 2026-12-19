@@ -14,7 +14,25 @@ openscape "place du capitole toulouse" --roof-textures
 
 `--roof-textures` covers the roofs with a clean texture of their material instead of the blurry aerial photo: each building's roof is read as clay tiles, slate, zinc or metal, a flat roof or a green roof from its median color on the photo and its slope, and gets that pattern, tinted with its own color, rows running across the slope. Without it the roofs keep the photo; the material is told in the building details either way.
 
-Before starting, the run says the size of the square, about how many LiDAR points it holds and how many tiles it makes; then each step tells how long it took.
+Before starting, the run says the size of the square, about how many LiDAR points it holds and how many tiles it makes. Each step then turns a spinner while it works and ends with `ok` and its duration; with tiles, one bar counts them and tells about how long is left. Warnings show once, prefixed with `!`. The run ends with a recap:
+
+```text
+Done
+
+  Place      Place du Capitole 31000 Toulouse (43.6044, 1.4430)
+  Square     200 x 200 m around Lambert-93 (EPSG:2154) 574326, 6279706
+  Points     1,402,331: ground 41%, buildings 38%, vegetation 12%
+  Buildings  214
+  Around     18 named streets, 1 railway, 0 water surfaces, 52 trees, 12 lamp posts
+  Downloads  64.2 MB downloaded, 12.3 MB reused from the cache
+  Time       1 min 42 s
+
+  Files
+    res/place-du-capitole-31000-toulouse.ply    38.2 MB  points, for point cloud tools
+    res/place-du-capitole-31000-toulouse.glb    24.9 MB  mesh, for the viewer and game engines
+```
+
+Steps and warnings go to the error stream and the recap to the standard output, so `openscape ... > recap.txt` keeps only the recap.
 
 Downloads are kept on disk and reused by the next runs on the same place (`$OPENSCAPE_CACHE`, or `openscape` in the user cache folder: `~/.cache` on Linux and macOS, `%LOCALAPPDATA%` on Windows); `--no-cache` downloads everything again. Delete the folder to free the space.
 
@@ -82,6 +100,7 @@ src/country/testland.rs a made-up country with a few buildings, a tree and a pon
 src/building.rs       the generic building: outline, kind, floors, height, wall material
 src/http.rs           HTTP requests retried while a service is busy, through the cache
 src/cache.rs          downloads kept on disk for the next runs
+src/progress.rs       what the run shows: steps, tile bar, warnings, final recap
 src/geometry.rs       rings: bounds, point in polygon, repeatable noise
 src/range_reader.rs   reads a remote file piece by piece with HTTP range requests
 src/scene.rs          LiDAR points inside the square, colored with the photo or by class

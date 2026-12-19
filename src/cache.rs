@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static FOLDER: OnceLock<Option<PathBuf>> = OnceLock::new();
 static PARTIAL_FILES: AtomicU64 = AtomicU64::new(0);
+static DOWNLOADED: AtomicU64 = AtomicU64::new(0);
+static REUSED: AtomicU64 = AtomicU64::new(0);
 
 pub fn open(enabled: bool) -> Option<&'static Path> {
     FOLDER
@@ -19,8 +21,19 @@ pub fn remembered(
 ) -> crate::Result<Vec<u8>> {
     match FOLDER.get().and_then(Option::as_deref) {
         Some(folder) => remembered_in(folder, key, download),
-        None => download(),
+        None => {
+            let bytes = download()?;
+            DOWNLOADED.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            Ok(bytes)
+        }
     }
+}
+
+pub fn traffic() -> (u64, u64) {
+    (
+        DOWNLOADED.load(Ordering::Relaxed),
+        REUSED.load(Ordering::Relaxed),
+    )
 }
 
 fn remembered_in(
@@ -30,9 +43,11 @@ fn remembered_in(
 ) -> crate::Result<Vec<u8>> {
     let file = folder.join(file_name(key));
     if let Ok(bytes) = fs::read(&file) {
+        REUSED.fetch_add(bytes.len() as u64, Ordering::Relaxed);
         return Ok(bytes);
     }
     let bytes = download()?;
+    DOWNLOADED.fetch_add(bytes.len() as u64, Ordering::Relaxed);
     let partial = file.with_extension(format!(
         "part{}-{}",
         std::process::id(),

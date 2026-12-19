@@ -10,6 +10,7 @@ mod mesh;
 mod outlines;
 mod photo;
 mod ply;
+mod progress;
 mod range_reader;
 mod relief;
 mod roofing;
@@ -23,13 +24,14 @@ use clap::Parser;
 use country::{Country, Place};
 use image::{RgbImage, imageops};
 use mesh::{Horizon, Mesh, Provenance};
+use progress::{grouped, step};
 use relief::Relief;
 use scene::{Area, ColoredPoint, LidarPoint};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -90,13 +92,43 @@ struct Part {
     photo: RgbImage,
     points: Vec<ColoredPoint>,
     relief: Relief,
+    tally: Tally,
+}
+
+#[derive(Default)]
+struct Tally {
+    points: usize,
+    ground: usize,
+    built: usize,
+    vegetation: usize,
+    buildings: usize,
+    streets: usize,
+    railways: usize,
+    waters: usize,
+    trees: usize,
+    lamps: usize,
+    stand_in: bool,
+}
+
+impl Tally {
+    fn add(&mut self, other: Tally) {
+        self.points += other.points;
+        self.ground += other.ground;
+        self.built += other.built;
+        self.vegetation += other.vegetation;
+        self.buildings += other.buildings;
+        self.streets += other.streets;
+        self.railways += other.railways;
+        self.waters += other.waters;
+        self.trees += other.trees;
+        self.lamps += other.lamps;
+        self.stand_in |= other.stand_in;
+    }
 }
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    if let Some(folder) = cache::open(!args.no_cache) {
-        println!("downloads kept in {}", folder.display());
-    }
+    cache::open(!args.no_cache);
     let country = country::named(&args.country)?;
     run(country.as_ref(), &args)
 }
@@ -106,14 +138,15 @@ fn run(country: &dyn Country, args: &Args) -> Result<()> {
     if args.tile_size < 10.0 || args.tile_size % 10.0 != 0.0 {
         return Err("--tile-size must be a multiple of 10 meters".into());
     }
-    let place = country.locate(&args.address)?;
-    println!(
-        "{} ({} {:.0}, {:.0})",
+    progress::title(&format!("openscape {}", env!("CARGO_PKG_VERSION")));
+    let place = step("finding the address", || country.locate(&args.address))?;
+    progress::note(&format!(
+        "{}, {} {:.0}, {:.0}",
         place.label,
         country.coordinates(),
         place.x,
         place.y
-    );
+    ));
     let area = Area::around(place.x, place.y, args.radius);
 
     let output = args
@@ -129,12 +162,6 @@ fn run(country: &dyn Country, args: &Args) -> Result<()> {
     let name = format!("{stem}{night}{winter}");
 
     let tiles = args.tiles || args.radius > ONE_PIECE_MAX_RADIUS;
-    if tiles && !args.tiles {
-        println!(
-            "radius {:.0} m: built tile by tile, as with --tiles, since in one piece it would not fit in memory",
-            args.radius
-        );
-    }
     let side = 2.0 * args.radius;
     let in_tiles = if tiles {
         let across = (side / args.tile_size).ceil().max(1.0);
@@ -142,31 +169,140 @@ fn run(country: &dyn Country, args: &Args) -> Result<()> {
     } else {
         String::new()
     };
-    println!(
-        "{side:.0} m square: about {:.1} million LiDAR points in a city center, fewer in the countryside{in_tiles}",
+    progress::note(&format!(
+        "{side:.0} x {side:.0} m, about {:.1} million LiDAR points in a city center{in_tiles}",
         CITY_POINTS_PER_SQUARE_METER * side * side / 1e6
-    );
+    ));
+    if tiles && !args.tiles {
+        progress::note("built tile by tile, as with --tiles: in one piece it would not fit in memory");
+    }
+
     let mut points = ply::Writer::create(&output, country.credit())?;
-    let written = if tiles {
+    let (tally, mesh_output, mesh_use) = if tiles {
         let folder = output.with_file_name(format!("{name}.tiles"));
-        let count = write_tiles(country, args, &place, &area, &folder, &mut points)?;
-        format!("{count} tiles in {}", folder.display())
+        let (count, tally) = write_tiles(country, args, &place, &area, &folder, &mut points)?;
+        (tally, folder, format!("{count} tiles, open the folder in the viewer"))
     } else {
         let glb_output = output.with_file_name(format!("{name}.glb"));
-        write_scene(country, args, &place, &area, &glb_output, &mut points)?;
-        format!("{} (mesh)", glb_output.display())
+        let tally = write_scene(country, args, &place, &area, &glb_output, &mut points)?;
+        (tally, glb_output, "mesh, for the viewer and game engines".to_string())
     };
     points.finish()?;
-    println!("wrote {} (points) and {written}", output.display());
-    println!("done in {:.0} s", started.elapsed().as_secs_f64());
+    report(
+        country,
+        args,
+        &place,
+        &tally,
+        started.elapsed(),
+        vec![
+            (output, "points, for point cloud tools".to_string()),
+            (mesh_output, mesh_use),
+        ],
+    );
     Ok(())
 }
 
-fn timed<T>(step: &str, work: impl FnOnce() -> T) -> T {
-    let started = Instant::now();
-    let done = work();
-    println!("  {step}: {:.1} s", started.elapsed().as_secs_f64());
-    done
+fn report(
+    country: &dyn Country,
+    args: &Args,
+    place: &Place,
+    tally: &Tally,
+    took: Duration,
+    files: Vec<(PathBuf, String)>,
+) {
+    let share = |count: usize| count * 100 / tally.points.max(1);
+    let stand_in = if tally.stand_in {
+        ", partly stand-in points where LiDAR HD does not reach yet"
+    } else {
+        ""
+    };
+    let (downloaded, reused) = cache::traffic();
+    let downloads = if reused > 0 {
+        format!(
+            "{} downloaded, {} reused from the cache",
+            progress::megabytes(downloaded),
+            progress::megabytes(reused)
+        )
+    } else {
+        format!("{} downloaded", progress::megabytes(downloaded))
+    };
+    let options: Vec<&str> = [
+        (args.night, "night"),
+        (args.winter, "winter"),
+        (args.roof_textures, "roof textures"),
+        (args.no_horizon, "no landscape"),
+    ]
+    .iter()
+    .filter(|(chosen, _)| *chosen)
+    .map(|(_, option)| *option)
+    .collect();
+    let mut rows = vec![
+        (
+            "Place",
+            format!(
+                "{} ({:.4}, {:.4})",
+                place.label, place.latitude, place.longitude
+            ),
+        ),
+        (
+            "Square",
+            format!(
+                "{0:.0} x {0:.0} m around {1} {2:.0}, {3:.0}",
+                2.0 * args.radius,
+                country.coordinates(),
+                place.x,
+                place.y
+            ),
+        ),
+        (
+            "Points",
+            format!(
+                "{}: ground {}%, buildings {}%, vegetation {}%{stand_in}",
+                grouped(tally.points),
+                share(tally.ground),
+                share(tally.built),
+                share(tally.vegetation)
+            ),
+        ),
+        ("Buildings", grouped(tally.buildings)),
+        (
+            "Around",
+            [
+                counted(tally.streets, "named street"),
+                counted(tally.railways, "railway"),
+                counted(tally.waters, "water surface"),
+                counted(tally.trees, "tree"),
+                counted(tally.lamps, "lamp post"),
+            ]
+            .join(", "),
+        ),
+        ("Downloads", downloads),
+        ("Time", progress::duration(took)),
+    ];
+    if !options.is_empty() {
+        rows.push(("Options", options.join(", ")));
+    }
+    let files: Vec<(String, u64, String)> = files
+        .into_iter()
+        .map(|(path, what)| (path.display().to_string(), size_of(&path), what))
+        .collect();
+    progress::title("Done");
+    progress::recap(&rows, &files);
+}
+
+fn counted(count: usize, thing: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{} {thing}{plural}", grouped(count))
+}
+
+fn size_of(path: &Path) -> u64 {
+    match fs::read_dir(path) {
+        Ok(entries) => entries
+            .filter_map(|entry| entry.ok()?.metadata().ok())
+            .map(|metadata| metadata.len())
+            .sum(),
+        Err(_) => fs::metadata(path).map_or(0, |metadata| metadata.len()),
+    }
 }
 
 fn write_scene(
@@ -176,20 +312,23 @@ fn write_scene(
     area: &Area,
     path: &Path,
     points: &mut Points,
-) -> Result<()> {
+) -> Result<Tally> {
     let Part {
         mut mesh,
         photo,
         points: colored,
+        tally,
         ..
     } = make_part(country, args, place, area, &Area::EVERYWHERE, None)?;
     points.add(&colored)?;
     if !args.no_horizon {
-        mesh.horizon = timed("landscape", || landscape(country, args, place, area, mesh.origin));
+        mesh.horizon = step("landscape around", || {
+            Ok(landscape(country, args, place, area, mesh.origin))
+        })?;
     }
     let photo = set_time_and_season(&mut mesh, photo, args);
-    timed("GLB", || glb::write(path, &mesh, &photo))?;
-    Ok(())
+    step("writing the GLB", || Ok(glb::write(path, &mesh, &photo)?))?;
+    Ok(tally)
 }
 
 fn write_tiles(
@@ -199,7 +338,7 @@ fn write_tiles(
     area: &Area,
     folder: &Path,
     points: &mut Points,
-) -> Result<usize> {
+) -> Result<(usize, Tally)> {
     fs::create_dir_all(folder)?;
     let size = args.tile_size;
     let across = ((area.max_x - area.min_x) / size).ceil().max(1.0) as usize;
@@ -218,10 +357,11 @@ fn write_tiles(
         distance(corner(a_column, a_row)).total_cmp(&distance(corner(b_column, b_row)))
     });
 
+    progress::start_tiles(order.len() as u64);
     let mut lowest = None;
     let mut listed = Vec::new();
-    for (done, &[column, row]) in order.iter().enumerate() {
-        println!("tile {} of {} ({column}, {row})", done + 1, order.len());
+    let mut total = Tally::default();
+    for &[column, row] in &order {
         let low = corner(column, row);
         let high = [
             (low[0] + size).min(area.max_x),
@@ -244,7 +384,9 @@ fn write_tiles(
             photo,
             points: colored,
             relief,
+            tally,
         } = make_part(country, args, place, &reach, &keep, lowest)?;
+        total.add(tally);
         lowest = Some(mesh.origin[2]);
         points.add(&colored)?;
         let square = Area {
@@ -263,24 +405,30 @@ fn write_tiles(
             imageops::FilterType::Triangle,
         );
         let small = set_time_and_season(&mut rough, small, args);
-        let rough_file = format!("tile_{column}_{row}.rough.glb");
-        glb::write(&folder.join(&rough_file), &rough, &small)?;
         let photo = set_time_and_season(&mut mesh, photo, args);
+        let rough_file = format!("tile_{column}_{row}.rough.glb");
         let file = format!("tile_{column}_{row}.glb");
-        glb::write(&folder.join(&file), &mesh, &photo)?;
+        step("writing the tile", || {
+            glb::write(&folder.join(&rough_file), &rough, &small)?;
+            Ok(glb::write(&folder.join(&file), &mesh, &photo)?)
+        })?;
         let center = [
             ((low[0] + high[0]) / 2.0 - place.x) as f32,
             ((low[1] + high[1]) / 2.0 - place.y) as f32,
         ];
         listed.push(json!({ "file": file, "rough": rough_file, "center": center, "size": size }));
+        progress::tile_done();
     }
+    progress::finish_tiles();
 
     let origin = [place.x, place.y, lowest.unwrap_or_default()];
     let provenance = provenance(country);
     let horizon = if args.no_horizon {
         None
     } else {
-        landscape(country, args, place, area, origin)
+        step("landscape around", || {
+            Ok(landscape(country, args, place, area, origin))
+        })?
     };
     let horizon_file = match horizon {
         Some(horizon) => {
@@ -313,7 +461,7 @@ fn write_tiles(
         folder.join("scene.json"),
         serde_json::to_string_pretty(&manifest)?,
     )?;
-    Ok(count)
+    Ok((count, total))
 }
 
 fn make_part(
@@ -324,41 +472,53 @@ fn make_part(
     keep: &Area,
     lowest: Option<f64>,
 ) -> Result<Part> {
-    let buildings = timed("building outlines", || {
-        or_nothing(
+    let buildings = step("building outlines", || {
+        Ok(or_nothing(
             country.buildings(area),
             "no building outlines, one facade color for all",
-        )
-    });
-    println!("{} building outlines", buildings.len());
-    let points = timed("LiDAR points", || read_points(country, area, &buildings))?;
-    report_points(&points);
-
-    let photo = timed("aerial photo", || {
-        country
-            .aerial_photo(area, PHOTO_RESOLUTION)
-            .map(|photo| photo::lift_shadows(&photo))
+        ))
     })?;
-    let water = or_nothing(country.water(area), "no water outlines");
-    println!("{} water surfaces", water.len());
-    let streets = or_nothing(country.streets(area), "no street names");
-    let railways = or_nothing(country.railways(area), "no railways");
-    let relief = timed("relief and roofs", || {
+    let (points, stand_in) = step("LiDAR points", || read_points(country, area, &buildings))?;
+    let photo = step("aerial photo", || {
+        Ok(photo::lift_shadows(
+            &country.aerial_photo(area, PHOTO_RESOLUTION)?,
+        ))
+    })?;
+    let (water, streets, railways) = step("water, streets and railways", || {
+        Ok((
+            or_nothing(country.water(area), "no water outlines"),
+            or_nothing(country.streets(area), "no street names"),
+            or_nothing(country.railways(area), "no railways"),
+        ))
+    })?;
+    let relief = step("relief and roofs", || {
         let mut relief = Relief::measure(&points, &photo, &buildings, area);
         relief.lay_water(&water);
-        relief
-    });
-    report_relief(&relief);
+        Ok(relief)
+    })?;
 
     let origin = [place.x, place.y, lowest.unwrap_or(relief.lowest)];
-    let colored = scene::colorize(&points, &photo, area, &relief, origin)
-        .into_iter()
-        .zip(&points)
-        .filter(|(_, point)| keep.contains(point.position[0], point.position[1]))
-        .map(|(colored, _)| colored)
-        .collect();
-    let mut mesh = timed("mesh", || {
-        mesh::build(
+    let mut tally = Tally {
+        stand_in,
+        ..Tally::default()
+    };
+    let (colored, mut mesh) = step("colors and mesh", || {
+        let colored: Vec<ColoredPoint> = scene::colorize(&points, &photo, area, &relief, origin)
+            .into_iter()
+            .zip(&points)
+            .filter(|(_, point)| keep.contains(point.position[0], point.position[1]))
+            .map(|(colored, point)| {
+                tally.points += 1;
+                match point.class {
+                    2 => tally.ground += 1,
+                    6 => tally.built += 1,
+                    3..=5 => tally.vegetation += 1,
+                    _ => {}
+                }
+                colored
+            })
+            .collect();
+        let mesh = mesh::build(
             &relief,
             &photo,
             &buildings,
@@ -366,19 +526,27 @@ fn make_part(
             origin,
             keep,
             args.roof_textures,
-        )
-    });
+        );
+        Ok((colored, mesh))
+    })?;
     mesh.streets = mesh::street_lines(&streets, &relief, origin, keep);
     mesh.railways = mesh::rail_lines(&railways, &relief, origin, keep);
     mesh.waters = mesh::water_surfaces(&relief, origin, keep);
     mesh.latitude = place.latitude;
     mesh.longitude = place.longitude;
     mesh.provenance = provenance(country);
+    tally.buildings = mesh.footprints.len();
+    tally.streets = mesh.streets.len();
+    tally.railways = mesh.railways.len();
+    tally.waters = mesh.waters.len();
+    tally.trees = mesh.crowns.len();
+    tally.lamps = mesh.lamp_heads.len();
     Ok(Part {
         mesh,
         photo,
         points: colored,
         relief,
+        tally,
     })
 }
 
@@ -404,7 +572,7 @@ fn provenance(country: &dyn Country) -> Provenance {
 
 fn or_nothing<T>(found: Result<Vec<T>>, warning: &str) -> Vec<T> {
     found.unwrap_or_else(|error| {
-        println!("{warning}: {error}");
+        progress::warn(&format!("{warning}: {error}"));
         Vec::new()
     })
 }
@@ -413,61 +581,22 @@ fn read_points(
     country: &dyn Country,
     area: &Area,
     buildings: &[Building],
-) -> Result<Vec<LidarPoint>> {
-    let mut points = country.lidar(area)?;
-    if points.is_empty() {
-        println!(
-            "no LiDAR here yet: ground from the terrain model, buildings raised to their recorded height \
-             with flat roofs, trees sown in the woods"
-        );
-        let terrain = country.terrain(area, STAND_IN_TERRAIN_CELL)?;
-        let vegetation = or_nothing(country.vegetation(area), "no vegetation outlines");
-        points = stand_in::points(area, &terrain, buildings, &vegetation);
+) -> Result<(Vec<LidarPoint>, bool)> {
+    let points = country.lidar(area)?;
+    if !points.is_empty() {
+        return Ok((points, false));
     }
+    progress::warn(
+        "no LiDAR here yet: ground from the terrain model, buildings raised to their recorded height \
+         with flat roofs, trees sown in the woods",
+    );
+    let terrain = country.terrain(area, STAND_IN_TERRAIN_CELL)?;
+    let vegetation = or_nothing(country.vegetation(area), "no vegetation outlines");
+    let points = stand_in::points(area, &terrain, buildings, &vegetation);
     if points.is_empty() {
         return Err("no point at all in this area".into());
     }
-    Ok(points)
-}
-
-fn report_points(points: &[LidarPoint]) {
-    let share = |classes: &[u8]| {
-        points
-            .iter()
-            .filter(|point| classes.contains(&point.class))
-            .count()
-            * 100
-            / points.len()
-    };
-    println!(
-        "{} points: ground {}%, buildings {}%, vegetation {}%",
-        points.len(),
-        share(&[2]),
-        share(&[6]),
-        share(&[3, 4, 5])
-    );
-}
-
-fn report_relief(relief: &Relief) {
-    let [lean_east, lean_north] = relief.lean;
-    println!(
-        "roofs lean {lean_east:.2} m east and {lean_north:.2} m north per meter of height on the photo"
-    );
-    let [red, green, blue] = relief.facade;
-    let colored = relief
-        .building_facades
-        .iter()
-        .filter(|facade| facade.is_some())
-        .count();
-    println!(
-        "facade color, median of the walls the photo shows: rgb({red:.0}, {green:.0}, {blue:.0}), \
-         {colored} buildings with their own"
-    );
-    println!(
-        "{} lamp posts, {} chimney stacks",
-        relief.lamps.len(),
-        relief.chimneys.len()
-    );
+    Ok((points, true))
 }
 
 fn landscape(
@@ -477,10 +606,8 @@ fn landscape(
     area: &Area,
     origin: [f64; 3],
 ) -> Option<Horizon> {
-    let radius = args.radius;
-    println!("downloading the landscape {radius:.0} m around");
-    let wide = Area::around(place.x, place.y, 2.0 * radius);
-    let side = 4.0 * radius;
+    let wide = Area::around(place.x, place.y, 2.0 * args.radius);
+    let side = 4.0 * args.radius;
     let terrain_cell = (side / 160.0).clamp(1.0, 25.0);
     let photo_resolution = (side / 2000.0).clamp(1.0, 5.0);
     let landscape = country.terrain(&wide, terrain_cell).and_then(|terrain| {
@@ -499,7 +626,7 @@ fn landscape(
             Some(mesh::horizon(&wide, &terrain, photo, area, origin))
         }
         Err(error) => {
-            println!("no landscape around: {error}");
+            progress::warn(&format!("no landscape around: {error}"));
             None
         }
     }
