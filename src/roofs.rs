@@ -201,6 +201,8 @@ fn find_regions(
         let region = grow(largest[0], &mut seen, neighbor, |index| {
             in_largest[index] || free_and_fitting(index, plane, &labels)
         });
+        let region_cells: Vec<[f64; 3]> = region.iter().map(|&index| cells[index]).collect();
+        let plane = least_squares(&region_cells).filter(|plane| gentle(*plane)).unwrap_or(plane);
         let label = planes.len();
         for index in region {
             labels[index] = Some(label);
@@ -317,10 +319,10 @@ mod tests {
         });
 
         let [near, middle, far] = [1.25, 2.25, 3.25].map(|x| surface.at(x, 1.25));
-        assert!((near + far - 2.0 * middle).abs() < 0.01);
-        assert!((near - far - 1.0).abs() < 0.05);
+        assert!((near + far - 2.0 * middle).abs() < 0.01, "slope not flat: {near} {middle} {far}");
+        assert!((near - far - 1.0).abs() < 0.05, "slope not 0.5: {near} {far}");
         let [left, right] = [-2.25, 2.25].map(|x| surface.at(x, -3.75));
-        assert!((left - right).abs() < 0.05);
+        assert!((left - right).abs() < 0.05, "the two slopes differ: left {left}, right {right}");
         assert!(chimneys.is_empty());
     }
 

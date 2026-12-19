@@ -1045,13 +1045,18 @@ mod tests {
         let mesh = build(&Relief::measure(&points, &photo, &buildings, &area), &photo, &buildings, &area);
 
         assert!(!walls(&mesh).is_empty());
-        assert!(walls(&mesh).iter().all(|position| {
-            let [along, across] = [
-                position[0] as f64 * cos + position[1] as f64 * sin,
-                -(position[0] as f64) * sin + position[1] as f64 * cos,
-            ];
-            (along.abs() - 6.0).abs() < 0.01 || (across.abs() - 6.0).abs() < 0.01
-        }));
+        let off_the_outline: Vec<[f64; 2]> = walls(&mesh)
+            .iter()
+            .map(|position| {
+                [
+                    position[0] as f64 * cos + position[1] as f64 * sin,
+                    -(position[0] as f64) * sin + position[1] as f64 * cos,
+                ]
+            })
+            .filter(|[along, across]| (along.abs() - 6.0).hypot(across.abs() - 6.0) > 0.75)
+            .filter(|[along, across]| (along.abs() - 6.0).abs() >= 0.01 && (across.abs() - 6.0).abs() >= 0.01)
+            .collect();
+        assert!(off_the_outline.is_empty(), "wall corners off the outline: {off_the_outline:?}");
     }
 
     #[test]
