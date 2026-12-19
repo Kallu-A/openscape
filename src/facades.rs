@@ -4,6 +4,7 @@ use image::{Rgb, RgbImage};
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Openings {
     Windows,
+    Shopfront,
     HighBand,
     Blind,
 }
@@ -26,12 +27,17 @@ pub struct Look {
 pub struct Style {
     pub look: Look,
     pub floor_height: f64,
+    pub shops: bool,
 }
 
 impl Style {
     pub fn of(building: Option<&Building>) -> Self {
         let Some(building) = building else {
-            return Style { look: Look { openings: Openings::Blind, material: Material::Render }, floor_height: 3.0 };
+            return Style {
+                look: Look { openings: Openings::Blind, material: Material::Render },
+                floor_height: 3.0,
+                shops: false,
+            };
         };
         let monument = building.usage == "Religieux"
             || matches!(
@@ -63,7 +69,9 @@ impl Style {
             _ if monument => Material::Stone,
             _ => Material::Render,
         };
-        Style { look: Look { openings, material }, floor_height }
+        let shops = openings == Openings::Windows
+            && (building.usage == "Commercial et services" || building.floors.unwrap_or(0.0) >= 4.0);
+        Style { look: Look { openings, material }, floor_height, shops }
     }
 }
 
@@ -100,14 +108,31 @@ fn material_shade(material: Material, column: u32, row: u32) -> f64 {
 fn opening_shade(openings: Openings, column: u32, row: u32) -> f64 {
     match openings {
         Openings::Windows => {
-            let glass = (24..40).contains(&column) && (16..46).contains(&row);
-            let frame = (22..42).contains(&column) && (14..48).contains(&row);
+            let glass = (22..42).contains(&column) && (14..46).contains(&row);
+            let frame = (20..44).contains(&column) && (12..48).contains(&row);
+            let sill = (18..46).contains(&column) && (48..51).contains(&row);
             if glass {
-                0.32
-            } else if frame {
-                0.65
-            } else {
+                0.2
+            } else if frame || sill {
                 1.0
+            } else {
+                0.86
+            }
+        }
+        Openings::Shopfront => {
+            let sign = row < 8;
+            let mullion = (30..34).contains(&column);
+            let glass = (4..60).contains(&column) && (12..60).contains(&row);
+            if sign {
+                0.55
+            } else if glass && mullion {
+                0.5
+            } else if glass {
+                0.18
+            } else if row >= 60 {
+                0.7
+            } else {
+                0.86
             }
         }
         Openings::HighBand => {
@@ -143,5 +168,16 @@ mod tests {
         assert_eq!(flats.floor_height, 3.2);
         assert_eq!(Style::of(Some(&church)).look, Look { openings: Openings::Blind, material: Material::Stone });
         assert_eq!(Style::of(Some(&shed)).look.openings, Openings::Blind);
+    }
+
+    #[test]
+    fn a_city_block_or_a_shop_gets_shopfronts_on_its_ground_floor_but_a_house_does_not() {
+        let block = Building { usage: "Résidentiel".to_string(), floors: Some(5.0), ..Building::default() };
+        let shop = Building { usage: "Commercial et services".to_string(), floors: Some(2.0), ..Building::default() };
+        let house = Building { usage: "Résidentiel".to_string(), floors: Some(2.0), ..Building::default() };
+
+        assert!(Style::of(Some(&block)).shops);
+        assert!(Style::of(Some(&shop)).shops);
+        assert!(!Style::of(Some(&house)).shops);
     }
 }

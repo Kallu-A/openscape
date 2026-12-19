@@ -1,4 +1,4 @@
-use crate::facades::{Look, Style};
+use crate::facades::{Look, Openings, Style};
 use crate::geoplateforme::Building;
 use crate::outlines::Outlines;
 use crate::relief::{Relief, median};
@@ -127,21 +127,34 @@ pub fn build(relief: &Relief, photo: &RgbImage, buildings: &[Building], area: &A
                     _ => ([0.0, 0.0], facing.map_or([1.0, 0.0], |[east, north]| [-north, east])),
                 };
 
-                let facade = facade_surface(&mut mesh.facades, style.look);
-                let first = facade.positions.len() as u32;
-                for index in quad {
-                    let [px, py, pz] = placed[index];
-                    let above = pz - base;
-                    let occlusion = 0.7 + 0.3 * (above / 8.0).clamp(0.0, 1.0);
-                    facade.positions.push(mesh.ground_positions[index]);
-                    facade.uvs.push([
-                        (((px - start[0]) * along[0] + (py - start[1]) * along[1]) / 3.0) as f32,
-                        (-above / style.floor_height) as f32,
-                    ]);
-                    facade.colors.push(color.map(|channel| (channel * occlusion / 255.0).clamp(0.0, 1.0) as f32));
+                let quad_corners = quad.map(|index| placed[index]);
+                let (street_level, upper_floors) = if style.shops {
+                    let shopfront = Look { openings: Openings::Shopfront, ..style.look };
+                    let (below, above) = split_at_height(&quad_corners, base + style.floor_height);
+                    (Some((shopfront, below)), above)
+                } else {
+                    (None, quad_corners.to_vec())
+                };
+                for (look, polygon) in street_level.into_iter().chain([(style.look, upper_floors)]) {
+                    if polygon.len() < 3 {
+                        continue;
+                    }
+                    let facade = facade_surface(&mut mesh.facades, look);
+                    let first = facade.positions.len() as u32;
+                    for &[px, py, pz] in &polygon {
+                        let above = pz - base;
+                        let occlusion = 0.7 + 0.3 * (above / 8.0).clamp(0.0, 1.0);
+                        facade.positions.push(local([px, py, pz], origin));
+                        facade.uvs.push([
+                            (((px - start[0]) * along[0] + (py - start[1]) * along[1]) / 3.0) as f32,
+                            (-above / style.floor_height) as f32,
+                        ]);
+                        facade.colors.push(color.map(|channel| (channel * occlusion / 255.0).clamp(0.0, 1.0) as f32));
+                    }
+                    for corner in 1..polygon.len() as u32 - 1 {
+                        facade.triangles.push([first, first + corner, first + corner + 1]);
+                    }
                 }
-                facade.triangles.push([first, first + 1, first + 2]);
-                facade.triangles.push([first, first + 2, first + 3]);
             } else {
                 let [a, b, c, d] = quad.map(|index| index as u32);
                 mesh.ground_triangles.push([a, b, c]);
@@ -188,6 +201,26 @@ fn local([x, y, z]: [f64; 3], origin: [f64; 3]) -> [f32; 3] {
 fn paint(mesh: &mut Mesh, position: [f32; 3], color: [f64; 3]) {
     mesh.painted_positions.push(position);
     mesh.painted_colors.push(color.map(|channel| (channel / 255.0).clamp(0.0, 1.0) as f32));
+}
+
+fn split_at_height(polygon: &[[f64; 3]], level: f64) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
+    let mut below = Vec::new();
+    let mut above = Vec::new();
+    for (index, &current) in polygon.iter().enumerate() {
+        let next = polygon[(index + 1) % polygon.len()];
+        if current[2] < level {
+            below.push(current);
+        } else {
+            above.push(current);
+        }
+        if (current[2] < level) != (next[2] < level) {
+            let t = (level - current[2]) / (next[2] - current[2]);
+            let crossing = [0, 1, 2].map(|axis| current[axis] + t * (next[axis] - current[axis]));
+            below.push(crossing);
+            above.push(crossing);
+        }
+    }
+    (below, above)
 }
 
 fn add_plinth(mesh: &mut Mesh, columns: usize, rows: usize) {
@@ -408,6 +441,44 @@ mod tests {
             ];
             (along.abs() - 6.0).abs() < 0.01 || (across.abs() - 6.0).abs() < 0.01
         }));
+    }
+
+    #[test]
+    fn shopfronts_fill_the_ground_floor_and_windows_the_floors_above() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let outline = vec![vec![[-6.0, -6.0], [6.0, -6.0], [6.0, 6.0], [-6.0, 6.0], [-6.0, -6.0]]];
+        let mut points = Vec::new();
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                let (z, class) = if x.abs() < 6.0 && y.abs() < 6.0 { (9.0, 6) } else { (0.0, 2) };
+                points.push(LidarPoint { position: [x, y, z], class });
+            }
+        }
+        let photo = RgbImage::from_pixel(160, 160, Rgb([200, 200, 200]));
+        let shop = Building {
+            rings: outline,
+            usage: "Commercial et services".to_string(),
+            floors: Some(3.0),
+            height: Some(9.0),
+            ..Building::default()
+        };
+        let buildings = [shop];
+
+        let mesh = build(&Relief::measure(&points, &photo, &buildings, &area), &photo, &buildings, &area);
+
+        let heights = |openings: Openings| -> Vec<f32> {
+            mesh.facades
+                .iter()
+                .filter(|facade| facade.look.openings == openings)
+                .flat_map(|facade| facade.positions.iter().map(|position| position[2]))
+                .collect()
+        };
+        let shopfronts = heights(Openings::Shopfront);
+        let windows = heights(Openings::Windows);
+        assert!(!shopfronts.is_empty() && shopfronts.iter().all(|&z| z <= 3.01));
+        assert!(!windows.is_empty() && windows.iter().all(|&z| z >= 2.99));
     }
 
     #[test]
