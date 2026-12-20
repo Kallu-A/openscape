@@ -1002,6 +1002,12 @@ const pastPatches = new THREE.Group();
 scene.add(pastPatches);
 const partyWallMaterial = new THREE.MeshBasicMaterial({ color: 0xc2b296, side: THREE.DoubleSide });
 const MASK_MARGIN = 0.25;
+const NEIGHBOR_CELL = 50;
+let pastPending = null;
+function refreshPast() {
+  clearTimeout(pastPending);
+  pastPending = setTimeout(() => showEra(eraShown), 400);
+}
 let erasedBuildings = [];
 function edgeDistance(ring, east, north) {
   let nearest = Infinity;
@@ -1054,9 +1060,9 @@ function hideBuildingsAfter(year) {
   pastUniforms.pastOn.value = false;
   erasedBuildings = [];
   if (!year) return 0;
-  const hidden = pastScenes.flatMap(({ buildings: listed, area, pictures }) => listed
+  const hidden = pastScenes.flatMap((place) => place.buildings
     .filter((building) => building.ring.length >= 3 && builtAfter(building, year))
-    .map((building) => ({ building, area, picture: pictures.get(eraShown) })));
+    .map((building) => ({ building, place })));
   if (!hidden.length) return 0;
   erasedBuildings = hidden.map(({ building }) => {
     const easts = building.ring.map(([x]) => x);
@@ -1103,26 +1109,36 @@ function hideBuildingsAfter(year) {
   pastUniforms.pastBounds.value.set(west, -north, east - west, north - south);
   pastUniforms.pastOn.value = true;
 
-  const walls = [];
-  for (const { building, area, picture } of hidden) {
-    const outline = widened(building.ring, MASK_MARGIN * 1.2);
-    const ground = new THREE.ShapeGeometry(new THREE.Shape(outline.map(([x, y]) => new THREE.Vector2(x, y)))).rotateX(-Math.PI / 2);
-    const positions = ground.attributes.position;
-    const uvs = new Float32Array(positions.count * 2);
-    if (area) {
-      const [areaWest, areaSouth, areaEast, areaNorth] = area;
-      for (let index = 0; index < positions.count; index++) {
-        uvs[index * 2] = (positions.getX(index) - areaWest) / (areaEast - areaWest);
-        uvs[index * 2 + 1] = (areaNorth + positions.getZ(index)) / (areaNorth - areaSouth);
+  const nearby = new Map();
+  const cellOf = (x, y) => `${Math.floor(x / NEIGHBOR_CELL)},${Math.floor(y / NEIGHBOR_CELL)}`;
+  for (const other of buildings) {
+    if (builtAfter(other, year)) continue;
+    for (let column = Math.floor(other.west / NEIGHBOR_CELL); column <= Math.floor(other.east / NEIGHBOR_CELL); column++) {
+      for (let row = Math.floor(other.south / NEIGHBOR_CELL); row <= Math.floor(other.north / NEIGHBOR_CELL); row++) {
+        const key = `${column},${row}`;
+        if (!nearby.has(key)) nearby.set(key, []);
+        nearby.get(key).push(other);
       }
     }
-    ground.setAttribute('uv1', new THREE.BufferAttribute(uvs, 2));
-    const patch = new THREE.Mesh(
-      ground,
-      picture ? new THREE.MeshBasicMaterial({ map: picture, side: THREE.DoubleSide }) : new THREE.MeshBasicMaterial({ color: 0x8f8a7e, side: THREE.DoubleSide }),
-    );
-    patch.position.y = building.base + 0.05;
-    pastPatches.add(patch);
+  }
+
+  const pieces = new Map();
+  const walls = [];
+  for (const { building, place } of hidden) {
+    const shape = new THREE.ShapeGeometry(new THREE.Shape(widened(building.ring, MASK_MARGIN * 1.2).map(([x, y]) => new THREE.Vector2(x, y))));
+    const flat = shape.toNonIndexed();
+    const corners = flat.attributes.position.array;
+    if (!pieces.has(place)) pieces.set(place, { positions: [], uvs: [] });
+    const piece = pieces.get(place);
+    const [areaWest, areaSouth, areaEast, areaNorth] = place.area;
+    const height = building.base + 0.05;
+    for (let index = 0; index < corners.length; index += 3) {
+      const [x, y] = [corners[index], corners[index + 1]];
+      piece.positions.push(x, height, -y);
+      piece.uvs.push((x - areaWest) / (areaEast - areaWest), (areaNorth - y) / (areaNorth - areaSouth));
+    }
+    shape.dispose();
+    flat.dispose();
 
     const ring = building.ring;
     for (let index = 0; index < ring.length; index++) {
@@ -1136,12 +1152,22 @@ function hideBuildingsAfter(year) {
         .find(([x, y]) => !inside(ring, x, y));
       if (!outside) continue;
       const [x, y] = outside;
-      const neighbor = buildings.find((other) => other.ring !== ring && !builtAfter(other, year)
+      const neighbor = (nearby.get(cellOf(x, y)) ?? []).find((other) => other.ring !== ring
         && other.west <= x && x <= other.east && other.south <= y && y <= other.north && inside(other.ring, x, y));
       if (!neighbor || neighbor.top <= building.base + 0.5) continue;
       const low = Math.min(building.base, neighbor.base);
       walls.push(ax, low, -ay, bx, low, -by, bx, neighbor.top, -by, ax, low, -ay, bx, neighbor.top, -by, ax, neighbor.top, -ay);
     }
+  }
+  for (const [place, piece] of pieces) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(piece.positions, 3));
+    geometry.setAttribute('uv1', new THREE.Float32BufferAttribute(piece.uvs, 2));
+    const picture = place.pictures.get(eraShown);
+    pastPatches.add(new THREE.Mesh(
+      geometry,
+      picture ? new THREE.MeshBasicMaterial({ map: picture, side: THREE.DoubleSide }) : new THREE.MeshBasicMaterial({ color: 0x8f8a7e, side: THREE.DoubleSide }),
+    ));
   }
   if (walls.length) {
     const geometry = new THREE.BufferGeometry();
@@ -1196,7 +1222,7 @@ async function addPast(gltf) {
   }
   pastScenes.push({ grounds, buildings: content.userData.buildings ?? [], area, pictures });
   drawEraButtons();
-  if (eraShown !== TODAY) showEra(eraShown);
+  if (eraShown !== TODAY) refreshPast();
 }
 function showEra(era) {
   eraShown = era;
@@ -1223,7 +1249,7 @@ function drawEraButtons() {
     button.addEventListener('click', () => showEra(era));
     panel.eraButtons.append(button);
   }
-  showEra(eraShown);
+  if (eraShown === TODAY) showEra(TODAY);
 }
 panel.past.addEventListener('click', () => {
   const opening = panel.pastRow.hidden;
