@@ -3,7 +3,7 @@ use super::{Country, Cover, Facts, Place, Railway, Record, Sale, Street, Vegetat
 use crate::building::{Building, Kind, Material};
 use crate::geometry::Ring;
 use crate::grid::Grid;
-use crate::http::get;
+use crate::http::{get, get_unless_limited};
 use crate::scene::{self, Area, LidarPoint};
 use image::RgbImage;
 use rayon::prelude::*;
@@ -178,7 +178,7 @@ impl Country for France {
         let limit = BDNB_PAGE.to_string();
         let page = |index: usize| -> crate::Result<(usize, Vec<Record>)> {
             let offset = (index * BDNB_PAGE).to_string();
-            let body: Value = serde_json::from_slice(&get(
+            let body: Value = serde_json::from_slice(&get_unless_limited(
                 BDNB,
                 &[
                     ("xmin", west.as_str()),

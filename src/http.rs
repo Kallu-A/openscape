@@ -1,17 +1,31 @@
 use crate::cache;
+use std::sync::Mutex;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use ureq::Body;
 use ureq::http::Response;
 
 const ATTEMPTS: u64 = 5;
+const LIMITED_PAUSE: Duration = Duration::from_secs(20);
+
+static LIMITED_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 
 pub fn call(
+    request: impl Fn() -> Result<Response<Body>, ureq::Error>,
+) -> Result<Response<Body>, ureq::Error> {
+    call_retrying(true, request)
+}
+
+fn call_retrying(
+    retry_limited: bool,
     request: impl Fn() -> Result<Response<Body>, ureq::Error>,
 ) -> Result<Response<Body>, ureq::Error> {
     let mut attempt = 1;
     loop {
         match request() {
+            Err(ureq::Error::StatusCode(429)) if !retry_limited => {
+                return Err(ureq::Error::StatusCode(429));
+            }
             Err(
                 ureq::Error::StatusCode(429 | 500..=599)
                 | ureq::Error::Io(_)
@@ -26,15 +40,32 @@ pub fn call(
 }
 
 pub fn get(url: &str, query: &[(&str, &str)]) -> crate::Result<Vec<u8>> {
+    download(url, query, true)
+}
+
+pub fn get_unless_limited(url: &str, query: &[(&str, &str)]) -> crate::Result<Vec<u8>> {
+    download(url, query, false)
+}
+
+fn download(url: &str, query: &[(&str, &str)], patient: bool) -> crate::Result<Vec<u8>> {
     let key = query
         .iter()
         .fold(url.to_string(), |key, (name, value)| format!("{key}&{name}={value}"));
     cache::remembered(&key, || {
-        let mut response = call(|| {
+        if !patient && limited_until().is_some_and(|until| Instant::now() < until) {
+            return Err(format!("{url} limits its calls, skipped for {} s", LIMITED_PAUSE.as_secs()).into());
+        }
+        let mut response = call_retrying(patient, || {
             query
                 .iter()
                 .fold(ureq::get(url), |request, (name, value)| request.query(*name, *value))
                 .call()
+        })
+        .inspect_err(|error| {
+            if !patient && matches!(error, ureq::Error::StatusCode(429)) {
+                *LIMITED_UNTIL.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some(Instant::now() + LIMITED_PAUSE);
+            }
         })?;
         let bytes = response
             .body_mut()
@@ -48,4 +79,8 @@ pub fn get(url: &str, query: &[(&str, &str)]) -> crate::Result<Vec<u8>> {
         }
         Ok(bytes)
     })
+}
+
+fn limited_until() -> Option<Instant> {
+    *LIMITED_UNTIL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
