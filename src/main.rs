@@ -125,6 +125,7 @@ struct Tally {
     waters: usize,
     trees: usize,
     lamps: usize,
+    street_photos: usize,
     stand_in: bool,
 }
 
@@ -140,6 +141,7 @@ impl Tally {
         self.waters += other.waters;
         self.trees += other.trees;
         self.lamps += other.lamps;
+        self.street_photos += other.street_photos;
         self.stand_in |= other.stand_in;
     }
 }
@@ -323,6 +325,12 @@ fn report(
         ("Downloads", downloads),
         ("Time", progress::duration(took)),
     ];
+    if args.street_photos {
+        rows.push((
+            "Street photos",
+            format!("{} dressed with Panoramax pictures", counted(tally.street_photos, "facade")),
+        ));
+    }
     if !options.is_empty() {
         rows.push(("Options", options.join(", ")));
     }
@@ -632,6 +640,11 @@ fn make_part(
     tally.waters = mesh.waters.len();
     tally.trees = mesh.crowns.len();
     tally.lamps = mesh.lamp_heads.len();
+    tally.street_photos = mesh
+        .street_walls
+        .iter()
+        .filter(|wall| !wall.triangles.is_empty())
+        .count();
     Ok(Part {
         mesh,
         photo,

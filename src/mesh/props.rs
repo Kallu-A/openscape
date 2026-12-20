@@ -111,10 +111,12 @@ fn add_box(mesh: &mut Mesh, low: [f64; 3], high: [f64; 3], color: [f64; 3], orig
     }
 }
 
+const TALLEST_CHIMNEY: f64 = 2.5;
+
 pub(super) fn add_chimney(mesh: &mut Mesh, chimney: &Chimney, origin: [f64; 3]) {
     let [west, south] = chimney.low;
     let [east, north] = chimney.high;
-    let (bottom, top) = (chimney.base - 0.3, chimney.top);
+    let (bottom, top) = (chimney.base - 0.3, chimney.top.min(chimney.base + TALLEST_CHIMNEY));
     let brick = [150.0, 88.0, 70.0];
     let sides = [
         ([[west, south], [east, south]], [0.0, -1.0]),

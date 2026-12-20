@@ -28,7 +28,7 @@ impl Roofing {
     }
 
     fn of([red, green, blue]: [f64; 3], pitched_share: f64) -> Self {
-        if green > red + 8.0 && green > blue + 8.0 {
+        if green > red + 20.0 && green > blue + 15.0 {
             Roofing::Green
         } else if pitched_share < 0.3 {
             Roofing::Flat

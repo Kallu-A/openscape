@@ -23,7 +23,7 @@ const PIXELS_PER_METER: f64 = 16.0;
 const LARGEST_TEXTURE: f64 = 1024.0;
 const SHORTEST_WALL: f64 = 3.0;
 const LOWEST_WALL: f64 = 2.5;
-const ENOUGH_SEEN: f64 = 0.3;
+const ENOUGH_SEEN: f64 = 0.25;
 const RAY_STEP: f64 = 0.5;
 const WALL_CLEARANCE: f64 = 0.75;
 
@@ -152,7 +152,7 @@ pub fn facades(buildings: &[Building], relief: &Relief, photos: &[StreetPhoto]) 
     }
     let mut tiles: HashMap<Look, RgbImage> = HashMap::new();
     let mut walls = Vec::new();
-    for building in buildings {
+    for (index, building) in buildings.iter().enumerate() {
         let Some(ring) = building.rings.first() else {
             continue;
         };
@@ -171,13 +171,13 @@ pub fn facades(buildings: &[Building], relief: &Relief, photos: &[StreetPhoto]) 
             if length >= SHORTEST_WALL {
                 let along = [(end[0] - start[0]) / length, (end[1] - start[1]) / length];
                 let outward = [outward_sign * along[1], -outward_sign * along[0]];
-                walls.push((start, end, length, along, outward, style.look, style.bay_width, style.floor_height));
+                walls.push((index, start, end, length, along, outward, style.look, style.bay_width, style.floor_height));
             }
         }
     }
     walls
         .par_iter()
-        .filter_map(|&(start, end, length, along, outward, look, bay_width, floor_height)| {
+        .filter_map(|&(index, start, end, length, along, outward, look, bay_width, floor_height)| {
             let at = |share: f64, offset: f64| {
                 [
                     start[0] + along[0] * share * length + outward[0] * offset,
@@ -236,7 +236,7 @@ pub fn facades(buildings: &[Building], relief: &Relief, photos: &[StreetPhoto]) 
                 let [x, y] = at(share, 0.05);
                 let z = top - (row as f64 + 0.5) / height as f64 * (top - bottom);
                 for ((_, photo), &eye) in candidates.iter().zip(&eyes) {
-                    if sees(relief, eye, [x, y, z])
+                    if sees(relief, index, eye, [x, y, z])
                         && let Some(color) = color_at(photo, eye, [x, y, z])
                     {
                         seen += 1;
@@ -263,14 +263,17 @@ pub fn facades(buildings: &[Building], relief: &Relief, photos: &[StreetPhoto]) 
         .collect()
 }
 
-fn sees(relief: &Relief, eye: [f64; 3], point: [f64; 3]) -> bool {
+fn sees(relief: &Relief, building: usize, eye: [f64; 3], point: [f64; 3]) -> bool {
     let across = (point[0] - eye[0]).hypot(point[1] - eye[1]);
     let steps = ((across - WALL_CLEARANCE) / RAY_STEP).floor().max(0.0) as usize;
     (1..=steps).all(|step| {
         let share = step as f64 * RAY_STEP / across;
         let [x, y, z] = [0, 1, 2].map(|k| eye[k] + (point[k] - eye[k]) * share);
-        let top = relief.top.at(x, y);
-        top.is_nan() || top < z + 0.2
+        if relief.buildings.at(x, y) == building as f64 {
+            return true;
+        }
+        let obstacle = relief.surface.at(x, y).max(relief.crowns.at(x, y));
+        obstacle.is_nan() || obstacle < z + 0.2
     })
 }
 

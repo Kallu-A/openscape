@@ -8,6 +8,8 @@ use crate::relief::Relief;
 
 const CORNICE: f64 = 0.5;
 const NARROWEST_WINDOWED_WALL: f64 = 1.8;
+const EAVE_INSET: f64 = 0.75;
+const EAVE_REACH: i32 = 4;
 
 pub(super) struct Walls<'a> {
     pub(super) street_facades: &'a [PhotoFacade],
@@ -54,7 +56,7 @@ impl Walls<'_> {
             .filter(|base| base.is_finite())
             .unwrap_or_else(|| relief.ground.at(middle[0], middle[1]));
         let edge = self.outlines.edge_near([middle[0], middle[1]]);
-        let (start, along, facing, bay_width, narrow) =
+        let (start, along, facing, bay_width, narrow, extent) =
             match edge {
                 Some([a, b]) if (b[0] - a[0]).hypot(b[1] - a[1]) > 0.0 => {
                     let length = (b[0] - a[0]).hypot(b[1] - a[1]);
@@ -67,6 +69,7 @@ impl Walls<'_> {
                         Some([side * along[1], -side * along[0]]),
                         fitted_bay(length, style.bay_width),
                         length < NARROWEST_WINDOWED_WALL,
+                        length,
                     )
                 }
                 _ => (
@@ -75,6 +78,7 @@ impl Walls<'_> {
                     facing,
                     style.bay_width,
                     false,
+                    0.0,
                 ),
             };
         let color = relief
@@ -141,10 +145,29 @@ impl Walls<'_> {
                 color,
                 bottom: base,
             });
+            let eave = facing
+                .filter(|_| extent > 0.0)
+                .and_then(|[out_east, out_north]| {
+                    let here = (middle[0] - start[0]) * along[0] + (middle[1] - start[1]) * along[1];
+                    let mut tops: Vec<f64> = (-EAVE_REACH..=EAVE_REACH)
+                        .map(|step| (here + step as f64).clamp(0.0, extent))
+                        .map(|offset| {
+                            surface.at(
+                                start[0] + along[0] * offset - out_east * EAVE_INSET,
+                                start[1] + along[1] * offset - out_north * EAVE_INSET,
+                            )
+                        })
+                        .filter(|height| !height.is_nan())
+                        .collect();
+                    tops.sort_by(f64::total_cmp);
+                    tops.get(tops.len() / 4).copied()
+                })
+                .filter(|&eave| eave > ground_floor + CORNICE)
+                .map_or(top, |eave| eave.min(top));
             let roof_line = if style.mansard {
-                top - style.floor_height
+                eave - style.floor_height
             } else {
-                top
+                eave
             };
             let whole_floors = ((roof_line - ground_floor) / style.floor_height).floor();
             let last_floor = ground_floor + whole_floors * style.floor_height;
@@ -168,11 +191,20 @@ impl Walls<'_> {
                     color: cornice,
                     bottom: base,
                 });
-                pieces.push(Piece {
-                    look: Look::plain(Openings::Mansard, Material::Render),
-                    polygon: roof,
-                    color: zinc,
-                    bottom: roof_line,
+                pieces.push(if style.mansard {
+                    Piece {
+                        look: Look::plain(Openings::Mansard, Material::Render),
+                        polygon: roof,
+                        color: zinc,
+                        bottom: roof_line,
+                    }
+                } else {
+                    Piece {
+                        look: style.look.with_openings(Openings::Blind),
+                        polygon: roof,
+                        color,
+                        bottom: base,
+                    }
                 });
             } else {
                 pieces.push(Piece {
