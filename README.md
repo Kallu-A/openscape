@@ -10,7 +10,23 @@ openscape "place du capitole toulouse" --radius 1000 --tiles
 openscape "place du capitole toulouse" --roof-textures
 ```
 
-`--country` picks the country whose data sources to use (`fr`, the default, is the only one so far); `--night` and `--winter` can go together; `--no-horizon` leaves out the landscape around (otherwise it comes as its own `landscape` object in the GLB, which Blender, Godot or Unity list apart, so it can be hidden or deleted after import, and the viewer's Landscape button hides it); `--tiles` builds and writes the scene tile by tile (200 m, or `--tile-size`, a multiple of 10 m) plus a `scene.json` the viewer loads progressively, instead of one GLB: only one tile is in memory at a time, so large radiuses fit; above a 500 m radius it is chosen on its own, since one piece would not fit in memory. Next to each tile comes a light version, `tile_<column>_<row>.rough.glb`, the relief every 2 m under the photo at 1 m per pixel: the viewer shows all of them first, then swaps in the detailed tiles within 700 m of where you look, more as you move. Each tile is measured with 50 m of the scene around it, so roofs and trees across its edge come out whole and the same on both sides, then keeps only its own cells, buildings, trees and points: the tiles meet without gap or overlap.
+| Option | Default | What it does |
+|---|---|---|
+| `<address>` | | Address or place to center the scene on |
+| `--country <code>` | `fr` | Country whose open data to use: `fr` or `ch` (see [Countries](#countries)) |
+| `--radius <meters>` | `100` | Half the side of the square kept around the address |
+| `-o`, `--output <file>` | `res/<address>.ply` | Point cloud to write; the GLB mesh goes next to it |
+| `--night` | | Night scene: dark streets and roofs, some windows lit, lamp posts glowing |
+| `--winter` | | Winter scene: snow on the ground, roofs and trees |
+| `--no-horizon` | | Leave out the low-detail landscape around the scene |
+| `--tiles` | on above a 500 m radius | Build and write the scene tile by tile, with a `scene.json` the viewer loads progressively |
+| `--tile-size <meters>` | `200` | Side of a tile, a multiple of 10 |
+| `--roof-textures` | | Cover the roofs with a clean texture of their material instead of the aerial photo |
+| `--history` | | Also keep the aerial photos of the past, for the viewer's Time travel (France) |
+| `--no-cache` | | Download everything again instead of reusing what earlier runs kept |
+| `-h`, `--help` / `-V`, `--version` | | Show the help or the version |
+
+`--country` picks the country whose data sources to use (`fr`, the default, or `ch`); `--night` and `--winter` can go together; `--no-horizon` leaves out the landscape around (otherwise it comes as its own `landscape` object in the GLB, which Blender, Godot or Unity list apart, so it can be hidden or deleted after import, and the viewer's Landscape button hides it); `--tiles` builds and writes the scene tile by tile (200 m, or `--tile-size`, a multiple of 10 m) plus a `scene.json` the viewer loads progressively, instead of one GLB: only one tile is in memory at a time, so large radiuses fit; above a 500 m radius it is chosen on its own, since one piece would not fit in memory. Next to each tile comes a light version, `tile_<column>_<row>.rough.glb`, the relief every 2 m under the photo at 1 m per pixel: the viewer shows all of them first, then swaps in the detailed tiles within 700 m of where you look, more as you move. Each tile is measured with 50 m of the scene around it, so roofs and trees across its edge come out whole and the same on both sides, then keeps only its own cells, buildings, trees and points: the tiles meet without gap or overlap.
 
 `--roof-textures` covers the roofs with a clean texture of their material instead of the blurry aerial photo: each building's roof is read as clay tiles, slate, zinc or metal, a flat roof or a green roof from its median color on the photo and its slope, and gets that pattern, tinted with its own color, rows running across the slope. Without it the roofs keep the photo; the material is told in the building details either way.
 
@@ -172,6 +188,23 @@ The LiDAR tiles and the photo tiles download in parallel, and the heavy steps (r
 ```sh
 openscape --country ch "Place du Molard, Genève"
 ```
+
+What each country gives today:
+
+| | France (`fr`) | Switzerland (`ch`) |
+|---|---|---|
+| LiDAR points | LiDAR HD, most of mainland France | swissSURFACE3D flown since 2024 (the west so far) |
+| Where there is no LiDAR | stand-in points on RGE ALTI | stand-in points on swissALTI3D |
+| Aerial photo | BD ORTHO, 20 cm | SWISSIMAGE, 10 cm |
+| Terrain model | RGE ALTI | swissALTI3D, 2 m |
+| Buildings, floors, heights, wall materials | BD TOPO | OpenStreetMap |
+| Streets, water, woods, tram and train lines | BD TOPO | OpenStreetMap |
+| Roof materials (`--roof-textures`), night, winter, solar potential | yes | yes |
+| Property prices (viewer: Prices) | DVF, last five years | no |
+| Construction years (viewer: Age, Time travel) | BDNB, BD TOPO when it lacks one | no |
+| Energy labels (viewer: Energy) | BDNB (DPE) | no |
+| Aerial photos of the past (`--history`, viewer: Time travel) | IGN: 1950-1965, 1965-1980, 1980-1995 | no |
+| Viewer: walk, measure, flood, sun and shadows, fly-over video, screenshot | yes | yes |
 
 Swiss data is free to use with the credit "swisstopo"; OpenStreetMap data is under the Open Database License, credited "OpenStreetMap contributors". Both land in the files. OpenStreetMap is read through the public Overpass server, which can be busy: each request is retried, and a run on the same place reuses the cache.
 

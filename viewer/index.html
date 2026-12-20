@@ -979,6 +979,8 @@ const pastUniforms = {
   pastMask: { value: null },
   pastBounds: { value: new THREE.Vector4(0, 0, 1, 1) },
   pastOn: { value: false },
+  pastShards: { value: null },
+  pastBase: { value: 0 },
 };
 function hideable(material, onlyErased = false) {
   if (!material || material.userData.hideable) return;
@@ -990,12 +992,15 @@ function hideable(material, onlyErased = false) {
       .replace('#include <common>', '#include <common>\nvarying vec3 vPastWorld;')
       .replace('#include <project_vertex>', '#include <project_vertex>\nvPastWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vPastWorld;\nuniform sampler2D pastMask;\nuniform vec4 pastBounds;\nuniform bool pastOn;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vPastWorld;\nuniform sampler2D pastMask;\nuniform sampler2D pastShards;\nuniform float pastBase;\nuniform vec4 pastBounds;\nuniform bool pastOn;')
       .replace('void main() {', `void main() {
   if (pastOn) {
     vec2 spot = (vPastWorld.xz - pastBounds.xy) / pastBounds.zw;
-    bool erased = spot.x >= 0.0 && spot.y >= 0.0 && spot.x <= 1.0 && spot.y <= 1.0 && texture2D(pastMask, spot).r > 0.5;
+    bool within = spot.x >= 0.0 && spot.y >= 0.0 && spot.x <= 1.0 && spot.y <= 1.0;
+    bool erased = within && texture2D(pastMask, spot).r > 0.5;
     if (erased != ${onlyErased}) discard;
+    ${onlyErased ? '' : `vec4 shard = within ? texture2D(pastShards, spot) : vec4(0.0);
+    if (shard.a > 0.5 && vPastWorld.y > pastBase + shard.r * ${(255 * SHARD_LEVEL).toFixed(2)} + ${SHARD_HEIGHT.toFixed(2)}) discard;`}
   }`);
   };
   material.needsUpdate = true;
@@ -1004,6 +1009,9 @@ const pastPatches = new THREE.Group();
 scene.add(pastPatches);
 const partyWallMaterial = new THREE.MeshBasicMaterial({ color: 0xa9a69e, side: THREE.DoubleSide });
 const MASK_MARGIN = 0.25;
+const SHARD_REACH = 1.5;
+const SHARD_HEIGHT = 1.8;
+const SHARD_LEVEL = 0.25;
 const NEIGHBOR_CELL = 50;
 const PARTY_WALL_STEP = 3;
 let pastPending = null;
@@ -1082,10 +1090,10 @@ function hideBuildingsAfter(year) {
   let [west, south, east, north] = [Infinity, Infinity, -Infinity, -Infinity];
   for (const { building } of hidden) {
     for (const [x, y] of building.ring) {
-      west = Math.min(west, x - 2);
-      east = Math.max(east, x + 2);
-      south = Math.min(south, y - 2);
-      north = Math.max(north, y + 2);
+      west = Math.min(west, x - SHARD_REACH - 2);
+      east = Math.max(east, x + SHARD_REACH + 2);
+      south = Math.min(south, y - SHARD_REACH - 2);
+      north = Math.max(north, y + SHARD_REACH + 2);
     }
   }
   const scale = Math.min(10, 4096 / Math.max(east - west, north - south));
@@ -1110,6 +1118,40 @@ function hideBuildingsAfter(year) {
   mask.minFilter = mask.magFilter = THREE.NearestFilter;
   pastUniforms.pastMask.value = mask;
   pastUniforms.pastBounds.value.set(west, -north, east - west, north - south);
+
+  const lowest = hidden.reduce((low, { building }) => Math.min(low, building.base), Infinity);
+  const shardCanvas = document.createElement('canvas');
+  shardCanvas.width = canvas.width;
+  shardCanvas.height = canvas.height;
+  const shards = shardCanvas.getContext('2d');
+  const trace = (ring) => {
+    shards.beginPath();
+    ring.forEach(([x, y], index) => shards[index ? 'lineTo' : 'moveTo']((x - west) * scale, (north - y) * scale));
+    shards.closePath();
+  };
+  shards.lineWidth = SHARD_REACH * 2 * scale;
+  shards.lineJoin = 'round';
+  for (const { building } of hidden) {
+    const level = Math.min(255, Math.max(0, Math.round((building.base - lowest) / SHARD_LEVEL)));
+    shards.fillStyle = shards.strokeStyle = `rgb(${level}, 0, 0)`;
+    trace(building.ring);
+    shards.fill();
+    shards.stroke();
+  }
+  shards.globalCompositeOperation = 'destination-out';
+  shards.fillStyle = '#000';
+  for (const other of buildings) {
+    if (builtAfter(other, year) || other.east < west || other.west > east || other.north < south || other.south > north) continue;
+    trace(other.ring);
+    shards.fill();
+  }
+  pastUniforms.pastShards.value?.dispose();
+  const shardTexture = new THREE.CanvasTexture(shardCanvas);
+  shardTexture.flipY = false;
+  shardTexture.generateMipmaps = false;
+  shardTexture.minFilter = shardTexture.magFilter = THREE.NearestFilter;
+  pastUniforms.pastShards.value = shardTexture;
+  pastUniforms.pastBase.value = lowest;
   pastUniforms.pastOn.value = true;
 
   const nearby = new Map();
