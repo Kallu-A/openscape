@@ -18,6 +18,7 @@ use crate::outlines::Outlines;
 use crate::photo::photo_color;
 use crate::relief::{Relief, median};
 use crate::roofing::{self, Roofing};
+use crate::solar::RoofSun;
 use crate::scene::Area;
 use crate::trees;
 use image::RgbImage;
@@ -42,6 +43,8 @@ pub struct Mesh {
     pub streets: Vec<overlays::StreetLine>,
     pub railways: Vec<overlays::RailLine>,
     pub waters: Vec<overlays::WaterSurface>,
+    pub solar: Vec<[f32; 6]>,
+    pub solar_ideal: f32,
     pub horizon: Option<Horizon>,
     pub origin: [f64; 3],
     pub latitude: f64,
@@ -68,6 +71,8 @@ pub struct Footprint {
     pub floors: Option<f64>,
     pub height: Option<f64>,
     pub roof: Option<Roofing>,
+    pub building: usize,
+    pub sun: Option<RoofSun>,
 }
 
 pub struct Crown {
@@ -214,6 +219,8 @@ pub fn build(
                     floors: building.floors,
                     height: building.height,
                     roof: roofings[index].map(|(roofing, _)| roofing),
+                    building: index,
+                    sun: None,
                 }
             })
             .collect(),

@@ -68,6 +68,102 @@ pub(super) fn clear_poles(surface: &mut Grid, buildings: &Grid, area: &Area) -> 
     lamps
 }
 
+pub(super) fn distance_to_segment(point: [f64; 2], from: [f64; 2], to: [f64; 2]) -> f64 {
+    let along = [to[0] - from[0], to[1] - from[1]];
+    let length = along[0] * along[0] + along[1] * along[1];
+    let share = if length > 0.0 {
+        (((point[0] - from[0]) * along[0] + (point[1] - from[1]) * along[1]) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (from[0] + share * along[0] - point[0]).hypot(from[1] + share * along[1] - point[1])
+}
+
+pub(super) fn clear_vehicles(
+    surface: &mut Grid,
+    loose: &Grid,
+    buildings: &Grid,
+    on_road: impl Fn(f64, f64) -> bool,
+) {
+    let (columns, rows) = (surface.columns(), surface.rows());
+    let cell = surface.cell_size();
+    let cells: Vec<(f64, f64)> = surface.cell_centers().collect();
+    let heights: Vec<f64> = cells.iter().map(|&(x, y)| surface.at(x, y)).collect();
+    let candidate: Vec<bool> = cells
+        .iter()
+        .zip(&heights)
+        .map(|(&(x, y), &z)| {
+            let top = loose.at(x, y);
+            buildings.at(x, y).is_nan() && !top.is_nan() && top >= z - 0.05 && on_road(x, y)
+        })
+        .collect();
+    let neighbors = |index: usize| {
+        let (row, column) = (index / columns, index % columns);
+        [
+            (row > 0).then(|| index - columns),
+            (row + 1 < rows).then(|| index + columns),
+            (column > 0).then(|| index - 1),
+            (column + 1 < columns).then(|| index + 1),
+        ]
+        .into_iter()
+        .flatten()
+    };
+
+    let mut seen = vec![false; cells.len()];
+    let mut cleared = Vec::new();
+    for start in 0..cells.len() {
+        if !candidate[start] || seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        let mut blob = vec![start];
+        let mut next = 0;
+        while next < blob.len() {
+            for neighbor in neighbors(blob[next]) {
+                if candidate[neighbor] && !seen[neighbor] {
+                    seen[neighbor] = true;
+                    blob.push(neighbor);
+                }
+            }
+            next += 1;
+        }
+        let area = blob.len() as f64 * cell * cell;
+        let span = |of: fn(usize, usize) -> usize| {
+            let values = blob.iter().map(|&index| of(index, columns));
+            (values.clone().max().unwrap_or(0) - values.min().unwrap_or(0) + 1) as f64 * cell
+        };
+        let (width, depth) = (span(|index, columns| index % columns), span(|index, columns| index / columns));
+        let mut border: Vec<f64> = blob
+            .iter()
+            .flat_map(|&index| neighbors(index))
+            .filter(|&neighbor| !candidate[neighbor])
+            .map(|neighbor| heights[neighbor])
+            .filter(|height| !height.is_nan())
+            .collect();
+        if border.is_empty() {
+            continue;
+        }
+        border.sort_by(f64::total_cmp);
+        let street = border[border.len() / 2];
+        let lift = blob
+            .iter()
+            .map(|&index| heights[index])
+            .fold(f64::NEG_INFINITY, f64::max)
+            - street;
+        let vehicle = (3.0..=30.0).contains(&area)
+            && width.max(depth) <= 8.0
+            && area / (width * depth) >= 0.3
+            && (0.4..=3.5).contains(&lift);
+        if vehicle {
+            cleared.extend(blob);
+        }
+    }
+    for index in cleared {
+        let (x, y) = cells[index];
+        surface.set(x, y, f64::NAN);
+    }
+}
+
 pub(super) fn cut_to_outlines(surface: &mut Grid, buildings: &Grid) {
     let step = surface.cell_size();
     let around = |x: f64, y: f64, reach: i32| {
@@ -109,6 +205,7 @@ pub(super) fn cut_to_outlines(surface: &mut Grid, buildings: &Grid) {
 #[cfg(test)]
 mod tests {
     use crate::building::Building;
+    use crate::country::Street;
     use crate::relief::Relief;
     use crate::scene::{Area, LidarPoint};
     use image::{Rgb, RgbImage};
@@ -184,5 +281,42 @@ mod tests {
         assert!((relief.surface.at(-3.0, 3.1) - 0.8).abs() < 0.01);
         assert_eq!(relief.lamps.len(), 1);
         assert!((relief.lamps[0].top - 8.0).abs() < 0.01 && relief.lamps[0].x < -3.5);
+    }
+
+    #[test]
+    fn a_car_parked_in_the_street_is_flattened_while_a_wall_and_a_car_in_a_courtyard_stay() {
+        let area = Area::around(0.0, 0.0, 10.0);
+        let photo = RgbImage::from_pixel(100, 100, Rgb([128, 128, 128]));
+        let mut points = Vec::new();
+        for i in 0..80 {
+            for j in 0..80 {
+                let x = -10.0 + (i as f64 + 0.5) * 0.25;
+                let y = -10.0 + (j as f64 + 0.5) * 0.25;
+                let car = ((x + 4.0).abs() < 1.0 || (x - 6.0).abs() < 1.0) && (y + 3.0).abs() < 2.25;
+                let garden_wall = (y - 3.125).abs() < 0.01 && x > -8.0 && x < 2.0;
+                let (z, class) = if car {
+                    (1.5, 1)
+                } else if garden_wall {
+                    (0.8, 64)
+                } else {
+                    (0.0, 2)
+                };
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
+            }
+        }
+
+        let mut relief = Relief::measure(&points, &photo, &[], &area);
+        relief.flatten_vehicles(&[Street {
+            name: "Rue du Test".to_string(),
+            line: vec![[-4.0, -10.0], [-4.0, 10.0]],
+            width: Some(6.0),
+        }]);
+
+        assert!(relief.surface.at(-4.0, -3.0).abs() < 0.1);
+        assert!((relief.surface.at(6.0, -3.0) - 1.5).abs() < 0.01);
+        assert!((relief.surface.at(-3.0, 3.1) - 0.8).abs() < 0.01);
     }
 }

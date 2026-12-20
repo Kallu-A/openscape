@@ -16,6 +16,7 @@ mod relief;
 mod roofing;
 mod roofs;
 mod scene;
+mod solar;
 mod stand_in;
 mod trees;
 
@@ -51,6 +52,7 @@ const SHARE_PHOTO: u64 = 20;
 const SHARE_OVERLAYS: u64 = 4;
 const SHARE_RELIEF: u64 = 20;
 const SHARE_MESH: u64 = 15;
+const SHARE_SOLAR: u64 = 6;
 const SHARE_WRITING: u64 = 8;
 const SHARE_LANDSCAPE: u64 = 6;
 
@@ -164,6 +166,7 @@ fn run(country: &dyn Country, args: &Args) -> Result<()> {
         + SHARE_OVERLAYS
         + SHARE_RELIEF
         + SHARE_MESH
+        + SHARE_SOLAR
         + SHARE_WRITING;
     let landscape_share = if args.no_horizon { 0 } else { SHARE_LANDSCAPE };
     let settled = if tiles {
@@ -530,8 +533,13 @@ fn make_part(
     })?;
     let relief = step("relief and roofs", SHARE_RELIEF, || {
         let mut relief = Relief::measure(&points, &photo, &buildings, area);
+        relief.flatten_vehicles(&streets);
         relief.lay_water(&water);
         Ok(relief)
+    })?;
+
+    let solar = step("solar potential of the roofs", SHARE_SOLAR, || {
+        Ok(solar::measure(&relief, place.latitude, buildings.len()))
     })?;
 
     let origin = [place.x, place.y, lowest.unwrap_or(relief.lowest)];
@@ -571,6 +579,26 @@ fn make_part(
     mesh.waters = mesh::water_surfaces(&relief, origin, keep);
     mesh.latitude = place.latitude;
     mesh.longitude = place.longitude;
+    mesh.solar_ideal = solar.ideal as f32;
+    mesh.solar = solar
+        .samples
+        .iter()
+        .filter(|sample| keep.contains(sample.position[0], sample.position[1]))
+        .map(|sample| {
+            let [x, y, z] = sample.position;
+            [
+                (x - origin[0]) as f32,
+                (y - origin[1]) as f32,
+                (z - origin[2]) as f32,
+                sample.energy as f32,
+                sample.slope[0] as f32,
+                sample.slope[1] as f32,
+            ]
+        })
+        .collect();
+    for footprint in &mut mesh.footprints {
+        footprint.sun = solar.buildings.get(footprint.building).copied().flatten();
+    }
     mesh.provenance = provenance(country);
     tally.buildings = mesh.footprints.len();
     tally.streets = mesh.streets.len();

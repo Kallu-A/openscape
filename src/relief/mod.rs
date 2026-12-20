@@ -2,6 +2,7 @@ mod cleanup;
 mod lean;
 
 use crate::building::Building;
+use crate::country::Street;
 use crate::facades::Style;
 use crate::geometry::{Ring, bounds, encloses};
 use crate::grid::{FINE_CELL, Grid};
@@ -10,6 +11,9 @@ use crate::roofs::{self, Chimney};
 use crate::scene::{Area, LidarPoint};
 use image::RgbImage;
 use rayon::prelude::*;
+
+const USUAL_ROADWAY: f64 = 5.0;
+const PARKING_LANE: f64 = 1.5;
 
 pub struct Lamp {
     pub x: f64,
@@ -31,6 +35,7 @@ pub struct Relief {
     pub photo_top: Grid,
     pub buildings: Grid,
     pub bridges: Grid,
+    pub loose: Grid,
     pub water: Grid,
     pub waters: Vec<WaterBody>,
     pub chimneys: Vec<Chimney>,
@@ -58,6 +63,7 @@ impl Relief {
         let mut surface = Grid::new(area, FINE_CELL);
         let mut crowns = Grid::new(area, FINE_CELL);
         let mut bridges = Grid::new(area, FINE_CELL);
+        let mut loose = Grid::new(area, FINE_CELL);
         for point in points {
             let [x, y, z] = point.position;
             if point.class == 2 {
@@ -65,6 +71,9 @@ impl Relief {
             }
             if point.class == 17 {
                 bridges.raise(x, y, z);
+            }
+            if point.class == 1 {
+                loose.raise(x, y, z);
             }
             top.raise(x, y, z);
             if point.class == 5 {
@@ -89,6 +98,7 @@ impl Relief {
             photo_top: Grid::new(area, FINE_CELL),
             buildings: building_cells,
             bridges,
+            loose,
             water: Grid::new(area, FINE_CELL),
             waters: Vec::new(),
             chimneys,
@@ -156,6 +166,23 @@ impl Relief {
             })
             .collect();
         relief
+    }
+
+    pub fn flatten_vehicles(&mut self, streets: &[Street]) {
+        if streets.is_empty() {
+            return;
+        }
+        let on_road = |x: f64, y: f64| {
+            streets.iter().any(|street| {
+                let reach = street.width.unwrap_or(USUAL_ROADWAY) / 2.0 + PARKING_LANE;
+                street
+                    .line
+                    .windows(2)
+                    .any(|pair| cleanup::distance_to_segment([x, y], pair[0], pair[1]) <= reach)
+            })
+        };
+        cleanup::clear_vehicles(&mut self.surface, &self.loose, &self.buildings, on_road);
+        self.surface.fill_holes(self.lowest);
     }
 
     pub fn lay_water(&mut self, water: &[Vec<Ring>]) {

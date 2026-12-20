@@ -418,7 +418,23 @@ fn scene_extras(mesh: &Mesh) -> Value {
             "floors": footprint.floors,
             "height": footprint.height,
             "roof": footprint.roof.map(|roof| roof.name()),
+            "solar": footprint.sun.map(|sun| json!({
+                "mean": sun.mean.round(),
+                "best": sun.best.round(),
+                "well_placed_area": sun.well_placed_area.round(),
+            })),
         })).collect::<Vec<_>>(),
+        "solar": {
+            "ideal": mesh.solar_ideal.round(),
+            "samples": mesh.solar.iter().map(|&[east, north, up, energy, slope_east, slope_north]| [
+                centimeters(east),
+                centimeters(north),
+                centimeters(up),
+                energy.round(),
+                centimeters(slope_east),
+                centimeters(slope_north),
+            ]).collect::<Vec<_>>(),
+        },
         "streets": mesh.streets.iter().map(|street| json!({
             "name": street.name,
             "width": street.width,
@@ -570,6 +586,8 @@ mod tests {
                 floors: Some(5.0),
                 height: Some(16.0),
                 roof: None,
+                building: 0,
+                sun: None,
             }],
             origin: [842_000.0, 6_519_000.0, 160.0],
             ..Mesh::default()

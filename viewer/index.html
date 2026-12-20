@@ -35,6 +35,9 @@
   .row input[type=range] { flex: 1; min-width: 0; }
   .row input[type=date] { padding: 3px 6px; border: 1px solid #4b5163; border-radius: 6px; background: #1b1e26; color: #eee; font: inherit; color-scheme: dark; }
   .row span { width: 100%; color: #b6bdcc; font-size: 12px; }
+  .ramp { width: 100%; height: 10px; border-radius: 5px; background: linear-gradient(90deg, #2c3e9e, #3fa7c9 33%, #7ccf5a 58%, #f2d43b 80%, #e8552f); }
+  .ramp-labels { display: flex; justify-content: space-between; width: 100%; color: #8f98ad; font-size: 11px; }
+  .row .ramp-labels span { width: auto; color: #8f98ad; font-size: 11px; }
   #welcome { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(8, 10, 16, 0.55); }
   #welcome .card { max-width: 480px; padding: 22px 26px; border-radius: 12px; background: #1a1d25; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5); }
   #welcome h2 { margin: 0 0 12px; font-size: 18px; }
@@ -71,6 +74,7 @@
         <button id="measure" title="Click two points to read their distance, how far apart they are across and their difference in height">Measure <kbd>M</kbd></button>
         <button id="flood" title="Raise a sheet of water to the level you pick and see which streets and ground floors it reaches">Flood</button>
         <button id="sun" title="Light the scene for a day and an hour, from the real position of the sun, and see where the shade falls">Sun</button>
+        <button id="solar" title="Color the roofs by the sunlight they get in a year, from their slope, their orientation and the shade of what stands around">Solar</button>
       </div>
       <div id="floodRow" class="row" hidden>
         <input id="floodLevel" type="range" min="0" max="30" step="0.1" value="2" title="Water level above the lowest ground">
@@ -81,11 +85,16 @@
         <input id="sunHour" type="range" min="4" max="22" step="0.25" value="15" title="Hour of the day, local time">
         <span id="sunLabel"></span>
       </div>
+      <div id="solarRow" class="row" hidden>
+        <div class="ramp"></div>
+        <div class="ramp-labels"><span>poor</span><span>fair</span><span>good</span><span>excellent</span></div>
+        <span id="solarLabel"></span>
+      </div>
       <h2>Show</h2>
       <div class="group">
         <button id="landscape" class="toggle active" title="The low-detail landscape around the scene">Landscape</button>
         <button id="streets" class="toggle" title="Lay the street names on the roadway (click a street for its name either way)">Street names</button>
-        <button id="rails" class="toggle active" title="Tram and train tracks, drawn on the ground">Rails</button>
+        <button id="rails" class="toggle active" title="Tram and train lines, drawn on the ground as a track; click one to see what it is">Tram &amp; train</button>
         <button id="water" class="toggle active" title="Rippling water that mirrors the sky, over rivers and ponds">Water</button>
         <button id="edge" class="toggle active" title="A light-blue line where the detailed scene ends and the landscape begins">Detail edge</button>
         <button id="haze" class="toggle" title="Blur the far edge of the landscape into the sky">Haze</button>
@@ -109,7 +118,7 @@
       <li><b>Move around</b>: drag to turn, right-drag to slide, scroll to zoom.</li>
       <li><b>Click</b> a building, a street or a railway to see what it is.</li>
       <li><b>Explore</b>: walk the streets (<kbd>F</kbd>), measure a distance (<kbd>M</kbd>), flood the streets, follow the sun through the day.</li>
-      <li><b>Show</b> or hide the landscape, street names, rails and water, and <b>share</b> a link to the view or a picture of it.</li>
+      <li><b>Show</b> or hide the landscape, street names, tram and train lines and water, and <b>share</b> a link to the view or a picture of it.</li>
     </ol>
     <p class="hint">Hover any button to see what it does. The ? button at the top of the panel brings this back.</p>
     <div class="actions">
@@ -152,7 +161,7 @@ const ATMOSPHERES = {
 };
 
 const panel = Object.fromEntries(
-  ['file', 'folder', 'address', 'go', 'search', 'sky', 'walk', 'measure', 'landscape', 'haze', 'edge', 'streets', 'rails', 'water', 'flood', 'sun', 'floodRow', 'floodLevel', 'floodLabel', 'sunRow', 'sunDate', 'sunHour', 'sunLabel', 'link', 'shot', 'status', 'info', 'tools', 'welcome', 'guide', 'fold', 'content', 'welcomeFile', 'welcomeClose'].map((id) => [id, document.getElementById(id)]),
+  ['file', 'folder', 'address', 'go', 'search', 'sky', 'walk', 'measure', 'landscape', 'haze', 'edge', 'streets', 'rails', 'water', 'flood', 'sun', 'floodRow', 'floodLevel', 'floodLabel', 'sunRow', 'sunDate', 'sunHour', 'sunLabel', 'solar', 'solarRow', 'solarLabel', 'link', 'shot', 'status', 'info', 'tools', 'welcome', 'guide', 'fold', 'content', 'welcomeFile', 'welcomeClose'].map((id) => [id, document.getElementById(id)]),
 );
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -259,7 +268,8 @@ function reset() {
   buildings = [];
   streets = [];
   railways = [];
-  for (const group of [waterSurfaces, railOverlay]) {
+  solarIdeal = null;
+  for (const group of [waterSurfaces, railOverlay, solarOverlay]) {
     for (const child of [...group.children]) {
       group.remove(child);
       child.geometry.dispose();
@@ -392,7 +402,7 @@ function showStatus() {
 }
 
 function enableControls() {
-  for (const control of [panel.sky, panel.walk, panel.measure, panel.landscape, panel.haze, panel.edge, panel.streets, panel.rails, panel.water, panel.flood, panel.sun, panel.link, panel.shot, panel.address, panel.go]) control.disabled = false;
+  for (const control of [panel.sky, panel.walk, panel.measure, panel.landscape, panel.haze, panel.edge, panel.streets, panel.rails, panel.water, panel.flood, panel.sun, panel.solar, panel.link, panel.shot, panel.address, panel.go]) control.disabled = false;
   panel.tools.hidden = false;
   showWelcome(false);
 }
@@ -431,6 +441,7 @@ function add(gltf, { landscape = false, rough = false } = {}) {
   addStreetLabels(content.userData.streets ?? []);
   streets.push(...(content.userData.streets ?? []));
   addWater(content.userData.water ?? []);
+  addSolar(content.userData.solar);
   addRailways(content.userData.railways ?? []);
   placeFlood();
   if (sunOn) {
@@ -824,6 +835,62 @@ panel.rails.addEventListener('click', () => {
   panel.rails.classList.toggle('active', railOverlay.visible);
 });
 
+const SOLAR_STOPS = [
+  [0.4, new THREE.Color(0x2c3e9e)],
+  [0.6, new THREE.Color(0x3fa7c9)],
+  [0.75, new THREE.Color(0x7ccf5a)],
+  [0.88, new THREE.Color(0xf2d43b)],
+  [1.0, new THREE.Color(0xe8552f)],
+];
+function solarColor(share) {
+  const upper = SOLAR_STOPS.findIndex(([stop]) => share <= stop);
+  if (upper === 0) return SOLAR_STOPS[0][1];
+  if (upper === -1) return SOLAR_STOPS[SOLAR_STOPS.length - 1][1];
+  const [[low, from], [high, to]] = [SOLAR_STOPS[upper - 1], SOLAR_STOPS[upper]];
+  return new THREE.Color().lerpColors(from, to, (share - low) / (high - low));
+}
+const solarMaterial = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.88, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 });
+const solarOverlay = new THREE.Group();
+solarOverlay.visible = false;
+scene.add(solarOverlay);
+let solarIdeal = null;
+function addSolar(solar) {
+  if (!solar?.samples?.length || !solar.ideal) return;
+  solarIdeal = solar.ideal;
+  const positions = new Float32Array(solar.samples.length * 12);
+  const colors = new Float32Array(solar.samples.length * 12);
+  const indices = [];
+  solar.samples.forEach(([east, north, up, energy, slopeEast, slopeNorth], index) => {
+    const color = solarColor(energy / solar.ideal);
+    [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].forEach(([alongEast, alongNorth], corner) => {
+      const offset = (index * 4 + corner) * 3;
+      positions[offset] = east + alongEast;
+      positions[offset + 1] = up + alongEast * slopeEast + alongNorth * slopeNorth + 0.06;
+      positions[offset + 2] = -(north + alongNorth);
+      colors[offset] = color.r;
+      colors[offset + 1] = color.g;
+      colors[offset + 2] = color.b;
+    });
+    const first = index * 4;
+    indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
+  });
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  const roofs = new THREE.Mesh(geometry, solarMaterial);
+  roofs.renderOrder = 2;
+  solarOverlay.add(roofs);
+}
+panel.solar.addEventListener('click', () => {
+  solarOverlay.visible = !solarOverlay.visible;
+  panel.solar.classList.toggle('active', solarOverlay.visible);
+  panel.solarRow.hidden = !solarOverlay.visible;
+  panel.solarLabel.textContent = solarIdeal
+    ? `Sunlight a roof gets in a year, clear sky. 100% is ${Math.round(solarIdeal).toLocaleString('en')} kWh/m², a roof facing the midday sun at 35° with nothing around. Click a building for its figures.`
+    : 'This scene has no solar figures: make it again with openscape.';
+});
+
 const TIME_ZONES = { fr: 'Europe/Paris', ch: 'Europe/Zurich' };
 const SHADOW_REACH = 400;
 renderer.shadowMap.enabled = true;
@@ -1045,6 +1112,14 @@ function describe(building, height) {
     ['Height', building.height != null ? `${building.height.toFixed(1)} m` : '-'],
     ['Roof', building.roof ?? '-'],
   ]);
+  if (building.solar && solarIdeal) {
+    const share = (value) => `${Math.round(value).toLocaleString('en')} kWh/m² a year (${Math.round((value / solarIdeal) * 100)}%)`;
+    showRows([
+      ['Sun, best part', share(building.solar.best)],
+      ['Sun, average', share(building.solar.mean)],
+      ['Well placed', `${Math.round(building.solar.well_placed_area).toLocaleString('en')} m² of roof`],
+    ]);
+  }
   const points = building.ring.map(([east, north]) => new THREE.Vector3(east, height + 0.3, -north));
   outline = new THREE.LineLoop(
     new THREE.BufferGeometry().setFromPoints(points),
