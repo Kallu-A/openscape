@@ -25,6 +25,7 @@ struct Surface<'a> {
     triangles: &'a [[u32; 3]],
     uvs: Option<&'a [[f32; 2]]>,
     colors: Option<&'a [[f32; 3]]>,
+    tags: Option<(&'static str, &'a [u16])>,
     texture: Option<usize>,
     landscape: bool,
 }
@@ -305,6 +306,17 @@ impl Document {
                     "bufferView": view, "componentType": UNSIGNED_BYTE, "normalized": true, "count": count, "type": "VEC3",
                 })));
             }
+            if let Some((name, tags)) = surface.tags {
+                let bytes: Vec<u8> = chunk
+                    .vertices
+                    .iter()
+                    .flat_map(|&vertex| tags[vertex].to_le_bytes().into_iter().chain([0, 0]))
+                    .collect();
+                let view = self.view(&bytes, Some(ARRAY_BUFFER), Some(4));
+                attributes[name] = json!(self.accessor(json!({
+                    "bufferView": view, "componentType": UNSIGNED_SHORT, "count": count, "type": "SCALAR",
+                })));
+            }
             let bytes: Vec<u8> = chunk
                 .triangles
                 .iter()
@@ -525,6 +537,7 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
             triangles: &part.triangles,
             uvs: Some(&part.uvs),
             colors: Some(&part.colors),
+            tags: None,
             texture: Some(document.texture(&bytes?, "image/jpeg", PHOTO_SAMPLER)),
             landscape: false,
         });
@@ -536,9 +549,16 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
             triangles: &horizon.triangles,
             uvs: Some(&horizon.uvs),
             colors: Some(&horizon.colors),
+            tags: None,
             texture: Some(document.texture(&jpeg(&horizon.photo)?, "image/jpeg", PHOTO_SAMPLER)),
             landscape: true,
         });
+    }
+    let mut trees = vec![0_u16; mesh.painted_positions.len()];
+    for &[first, end] in &mesh.trees {
+        for flag in &mut trees[first as usize..end as usize] {
+            *flag = 1;
+        }
     }
     surfaces.push(Surface {
         name: "painted".to_string(),
@@ -546,6 +566,7 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
         triangles: &mesh.painted_triangles,
         uvs: None,
         colors: Some(&mesh.painted_colors),
+        tags: Some(("_TREE", &trees)),
         texture: None,
         landscape: false,
     });
@@ -559,6 +580,7 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
             triangles: &facade.triangles,
             uvs: Some(&facade.uvs),
             colors: Some(&facade.colors),
+            tags: Some(("_BUILDING", &facade.owners)),
             texture: Some(document.texture(&png?, "image/png", FACADE_SAMPLER)),
             landscape: false,
         });
@@ -570,6 +592,7 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
             triangles: &roof.triangles,
             uvs: Some(&roof.uvs),
             colors: Some(&roof.colors),
+            tags: None,
             texture: Some(document.texture(&png?, "image/png", FACADE_SAMPLER)),
             landscape: false,
         });
@@ -608,12 +631,14 @@ mod tests {
             painted_positions: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 3.0], [0.0, 1.0, 3.0]],
             painted_colors: vec![[0.2, 0.5, 0.2]; 3],
             painted_triangles: vec![[0, 1, 2]],
+            trees: vec![[0, 3]],
             facades: vec![FacadeSurface {
                 look: Look::plain(Openings::Windows, Material::Brick),
                 positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 3.0]],
                 uvs: vec![[0.0, 0.0], [0.3, 0.0], [0.3, -1.0]],
                 colors: vec![[0.8, 0.5, 0.4]; 3],
                 triangles: vec![[0, 1, 2]],
+                owners: vec![1; 3],
             }],
             footprints: vec![Footprint {
                 ring: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 0.0]],
@@ -665,6 +690,26 @@ mod tests {
         assert_eq!(extras["buildings"][0]["usage"], "Résidentiel");
         assert_eq!(extras["buildings"][0]["ring"][1][0], 10.0);
         assert_eq!(extras["buildings"][0]["top"], 16.0);
+    }
+
+    #[test]
+    fn walls_tell_their_building_and_trees_tell_they_are_trees_so_the_viewer_can_take_them_away() {
+        let (mesh, photo) = square_on(4);
+
+        let json = json_of(&glb_bytes(&mesh, &photo).unwrap());
+
+        let attributes: Vec<&serde_json::Value> = json["meshes"][0]["primitives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|primitive| &primitive["attributes"])
+            .collect();
+        let tagged = |name: &str| attributes.iter().filter(|attributes| attributes.get(name).is_some()).count();
+        assert_eq!(tagged("_BUILDING"), 1);
+        assert_eq!(tagged("_TREE"), 1);
+        let accessor = &json["accessors"][attributes.iter().find_map(|attributes| attributes["_BUILDING"].as_u64()).unwrap() as usize];
+        assert_eq!(accessor["componentType"], UNSIGNED_SHORT);
+        assert_eq!(accessor["count"], 3);
     }
 
     #[test]

@@ -42,6 +42,7 @@ pub struct Mesh {
     pub lamps: Vec<[f32; 3]>,
     pub lamp_heads: Vec<u32>,
     pub crowns: Vec<Crown>,
+    pub trees: Vec<[u32; 2]>,
     pub streets: Vec<overlays::StreetLine>,
     pub railways: Vec<overlays::RailLine>,
     pub waters: Vec<overlays::WaterSurface>,
@@ -101,6 +102,7 @@ pub struct FacadeSurface {
     pub uvs: Vec<[f32; 2]>,
     pub colors: Vec<[f32; 3]>,
     pub triangles: Vec<[u32; 3]>,
+    pub owners: Vec<u16>,
 }
 
 const LAMP_REACH: f32 = 9.0;
@@ -240,11 +242,16 @@ pub fn build(
         origin,
         ..Mesh::default()
     };
+    let mut owners = vec![0_u16; buildings.len()];
+    for (position, footprint) in mesh.footprints.iter().enumerate() {
+        owners[footprint.building] = u16::try_from(position + 1).unwrap_or(0);
+    }
     let walls = Walls {
         relief,
         outlines: &outlines,
         styles: &styles,
         bases: &bases,
+        owners: &owners,
         corners: &corners,
         placed: &placed,
         origin,
@@ -323,7 +330,9 @@ pub fn build(
             .flat_map(|i| (-4..=4).map(move |j| (i as f64 * reach / 4.0, j as f64 * reach / 4.0)))
             .map(|(dx, dy)| photo_color(photo, area, photo_x + dx, photo_y + dy))
             .collect();
+        let first = mesh.painted_positions.len() as u32;
         props::add_tree(&mut mesh, &tree, props::leafy(median(&samples)), origin);
+        mesh.trees.push([first, mesh.painted_positions.len() as u32]);
     }
     mesh
 }
@@ -459,6 +468,14 @@ mod tests {
         assert!(!zinc.is_empty() && zinc.iter().all(|&z| z > 8.9));
         assert!(heights(Openings::Entrance).iter().any(|&z| z < 1.0));
         assert!(heights(Openings::Windows).iter().all(|&z| z > 2.99));
+        assert!(mesh.facades.iter().all(|facade| facade.owners.len() == facade.positions.len()));
+        assert!(
+            mesh.facades
+                .iter()
+                .filter(|facade| facade.look.openings == Openings::Windows)
+                .flat_map(|facade| &facade.owners)
+                .all(|&owner| owner == 1)
+        );
     }
 
     #[test]

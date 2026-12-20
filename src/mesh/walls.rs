@@ -18,6 +18,7 @@ pub(super) struct Walls<'a> {
     pub(super) outlines: &'a Outlines,
     pub(super) styles: &'a [Style],
     pub(super) bases: &'a [f64],
+    pub(super) owners: &'a [u16],
     pub(super) corners: &'a [[f64; 3]],
     pub(super) placed: &'a [[f64; 3]],
     pub(super) origin: [f64; 3],
@@ -58,6 +59,7 @@ impl Walls<'_> {
             return false;
         };
         let building = relief.building_at(x, y);
+        let owner = building.map_or(0, |index| self.owners[index]);
         let default_style = Style::of(None);
         let style = building.map_or(&default_style, |index| &self.styles[index]);
         let base = building
@@ -258,6 +260,7 @@ impl Walls<'_> {
                 facade.colors.push(
                     color.map(|channel| (channel * occlusion / 255.0).clamp(0.0, 1.0) as f32),
                 );
+                facade.owners.push(owner);
             }
             for corner in 1..polygon.len() as u32 - 1 {
                 facade
@@ -283,6 +286,7 @@ fn facade_surface(facades: &mut Vec<FacadeSurface>, look: Look) -> &mut FacadeSu
                 uvs: Vec::new(),
                 colors: Vec::new(),
                 triangles: Vec::new(),
+                owners: Vec::new(),
             });
             facades.len() - 1
         }

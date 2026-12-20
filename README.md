@@ -67,7 +67,7 @@ The credits land in the files. OpenStreetMap is read through the public Overpass
 - Trees are models, not their real shape: close trees in a row can merge into one.
 - Where a building outline and the LiDAR roof edge disagree by more than a meter, the steps stay.
 - The roof lean on the aerial photo is measured once for the whole square (once per tile with `--tiles`): where the photo is stitched from two flights, part of the roofs keep a small offset.
-- Time travel takes away the buildings put up since, but cannot bring back those pulled down: they only show flat on the old photo.
+- Time travel takes away the buildings put up since (each wall knows its building) and leaves out today's trees, but cannot bring back the buildings pulled down or the trees of the time: they only show flat on the old photo.
 - Solar figures are for a clear-sky year: they compare roofs rather than promise a yield.
 - In one piece, large squares get heavy fast: about 1.4 million points for `--radius 100` in a city center, 12 million for `--radius 300`. With `--tiles` only one tile is held at a time.
 

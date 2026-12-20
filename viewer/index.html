@@ -455,6 +455,22 @@ function add(gltf, { landscape = false, rough = false } = {}) {
     }
   });
   world.add(content);
+  const offset = buildings.length;
+  (content.userData.buildings ?? []).forEach((building, index) => {
+    building.viewerId = offset + index + 1;
+  });
+  if (offset) {
+    content.traverse((object) => {
+      const owners = object.geometry?.attributes?._building;
+      if (!owners) return;
+      const shifted = new Float32Array(owners.count);
+      for (let index = 0; index < owners.count; index++) {
+        const owner = owners.getX(index);
+        shifted[index] = owner ? owner + offset : 0;
+      }
+      object.geometry.setAttribute('_building', new THREE.BufferAttribute(shifted, 1));
+    });
+  }
   for (const building of content.userData.buildings ?? []) {
     const easts = building.ring.map(([east]) => east);
     const norths = building.ring.map(([, north]) => north);
@@ -981,6 +997,9 @@ const pastUniforms = {
   pastOn: { value: false },
   pastShards: { value: null },
   pastBase: { value: 0 },
+  pastHidden: { value: null },
+  pastHiddenRows: { value: 1 },
+  pastTreesOff: { value: false },
 };
 function hideable(material, onlyErased = false) {
   if (!material || material.userData.hideable) return;
@@ -989,11 +1008,17 @@ function hideable(material, onlyErased = false) {
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, pastUniforms);
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vPastWorld;')
-      .replace('#include <project_vertex>', '#include <project_vertex>\nvPastWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vPastWorld;\nattribute float _building;\nattribute float _tree;\nvarying float vPastBuilding;\nvarying float vPastTree;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvPastWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvPastBuilding = _building;\nvPastTree = _tree;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vPastWorld;\nuniform sampler2D pastMask;\nuniform sampler2D pastShards;\nuniform float pastBase;\nuniform vec4 pastBounds;\nuniform bool pastOn;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vPastWorld;\nuniform sampler2D pastMask;\nuniform sampler2D pastShards;\nuniform float pastBase;\nuniform vec4 pastBounds;\nuniform bool pastOn;\nvarying float vPastBuilding;\nvarying float vPastTree;\nuniform sampler2D pastHidden;\nuniform float pastHiddenRows;\nuniform bool pastTreesOff;')
       .replace('void main() {', `void main() {
+  ${onlyErased ? '' : `if (pastTreesOff && vPastTree > 0.5) discard;
+  if (pastOn && vPastBuilding > 0.5) {
+    float owner = floor(vPastBuilding + 0.5);
+    vec2 cell = vec2(mod(owner, ${HIDDEN_WIDTH}.0) + 0.5, floor(owner / ${HIDDEN_WIDTH}.0) + 0.5) / vec2(${HIDDEN_WIDTH}.0, pastHiddenRows);
+    if (texture2D(pastHidden, cell).r > 0.5) discard;
+  }`}
   if (pastOn) {
     vec2 spot = (vPastWorld.xz - pastBounds.xy) / pastBounds.zw;
     bool within = spot.x >= 0.0 && spot.y >= 0.0 && spot.x <= 1.0 && spot.y <= 1.0;
@@ -1009,6 +1034,7 @@ const pastPatches = new THREE.Group();
 scene.add(pastPatches);
 const partyWallMaterial = new THREE.MeshBasicMaterial({ color: 0xa9a69e, side: THREE.DoubleSide });
 const MASK_MARGIN = 0.25;
+const HIDDEN_WIDTH = 1024;
 const SHARD_REACH = 1.5;
 const SHARD_HEIGHT = 1.8;
 const SHARD_LEVEL = 0.25;
@@ -1117,6 +1143,16 @@ function hideBuildingsAfter(year) {
   mask.generateMipmaps = false;
   mask.minFilter = mask.magFilter = THREE.NearestFilter;
   pastUniforms.pastMask.value = mask;
+  const rows = Math.ceil((buildings.length + 1) / HIDDEN_WIDTH);
+  const flags = new Uint8Array(HIDDEN_WIDTH * rows);
+  for (const { building } of hidden) {
+    if (building.viewerId) flags[building.viewerId] = 255;
+  }
+  pastUniforms.pastHidden.value?.dispose();
+  const hiddenTexture = new THREE.DataTexture(flags, HIDDEN_WIDTH, rows, THREE.RedFormat);
+  hiddenTexture.needsUpdate = true;
+  pastUniforms.pastHidden.value = hiddenTexture;
+  pastUniforms.pastHiddenRows.value = rows;
   pastUniforms.pastBounds.value.set(west, -north, east - west, north - south);
 
   const lowest = hidden.reduce((low, { building }) => Math.min(low, building.base), Infinity);
@@ -1294,6 +1330,7 @@ function showEra(era) {
   for (const { grounds } of pastScenes) {
     for (const ground of grounds) ground.material = ground.userData.past.get(era) ?? ground.userData.today;
   }
+  pastUniforms.pastTreesOff.value = era !== TODAY;
   const hidden = hideBuildingsAfter(era === TODAY ? null : Number(era.split('-').pop()));
   for (const button of panel.eraButtons.children) button.classList.toggle('active', button.dataset.era === era);
   const listed = pastScenes.flatMap((place) => place.buildings);
@@ -1301,7 +1338,7 @@ function showEra(era) {
   const known = `${dated.toLocaleString('en')} of the ${listed.length.toLocaleString('en')} buildings loaded have a known year${dated ? '' : ': make the scene again with this version of openscape to get them'}.`;
   panel.pastLabel.textContent = `${era === TODAY
     ? 'Today\'s aerial photo. Pick a period to see the place as the plane saw it then, without the buildings put up since.'
-    : `The aerial photo of ${era} (IGN), on today's relief, without the ${hidden.toLocaleString('en')} building${hidden === 1 ? '' : 's'} put up after ${era.split('-').pop()} (year from the BDNB, or BD TOPO when it lacks it). Buildings pulled down since cannot come back: they show flat on the photo.`} ${known}`;
+    : `The aerial photo of ${era} (IGN), on today's relief, without the ${hidden.toLocaleString('en')} building${hidden === 1 ? '' : 's'} put up after ${era.split('-').pop()} (year from the BDNB, or BD TOPO when it lacks it). Buildings pulled down since cannot come back, and today's trees are left out: both show flat on the photo.`} ${known}`;
 }
 function drawEraButtons() {
   panel.eraButtons.replaceChildren();
