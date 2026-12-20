@@ -29,4 +29,5 @@ pub struct Building {
     pub material: Option<Material>,
     pub nature: String,
     pub usage: String,
+    pub built: Option<u32>,
 }

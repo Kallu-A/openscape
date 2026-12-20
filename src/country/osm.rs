@@ -100,6 +100,7 @@ fn building_from(element: &Value, project: Project) -> Option<Building> {
         material: material_of(&text(&tags["building:material"])),
         nature,
         usage,
+        built: None,
     })
 }
 

@@ -1002,6 +1002,46 @@ const pastPatches = new THREE.Group();
 scene.add(pastPatches);
 const partyWallMaterial = new THREE.MeshBasicMaterial({ color: 0xc2b296, side: THREE.DoubleSide });
 const MASK_MARGIN = 0.25;
+let erasedBuildings = [];
+function edgeDistance(ring, east, north) {
+  let nearest = Infinity;
+  for (let index = 0; index < ring.length; index++) {
+    const [ax, ay] = ring[index];
+    const [bx, by] = ring[(index + 1) % ring.length];
+    const length = (bx - ax) ** 2 + (by - ay) ** 2;
+    const share = length ? Math.min(1, Math.max(0, ((east - ax) * (bx - ax) + (north - ay) * (by - ay)) / length)) : 0;
+    nearest = Math.min(nearest, Math.hypot(ax + (bx - ax) * share - east, ay + (by - ay) * share - north));
+  }
+  return nearest;
+}
+function erasedAt(east, north) {
+  return erasedBuildings.some((erased) => east >= erased.west && east <= erased.east && north >= erased.south && north <= erased.north
+    && (inside(erased.ring, east, north) || edgeDistance(erased.ring, east, north) <= MASK_MARGIN));
+}
+function standing(hit) {
+  return hit.object.visible && (hit.object.parent === pastPatches || !erasedAt(hit.point.x, -hit.point.z));
+}
+function widened(ring, margin) {
+  const [first, last] = [ring[0], ring[ring.length - 1]];
+  const open = first[0] === last[0] && first[1] === last[1] ? ring.slice(0, -1) : ring;
+  const turning = open.reduce((sum, [x, y], index) => {
+    const [nextX, nextY] = open[(index + 1) % open.length];
+    return sum + x * nextY - nextX * y;
+  }, 0);
+  const outward = Math.sign(turning) || 1;
+  const normal = ([ax, ay], [bx, by]) => {
+    const length = Math.hypot(bx - ax, by - ay) || 1;
+    return [((by - ay) / length) * outward, (-(bx - ax) / length) * outward];
+  };
+  return open.map((point, index) => {
+    const before = normal(open[(index + open.length - 1) % open.length], point);
+    const after = normal(point, open[(index + 1) % open.length]);
+    const [sx, sy] = [before[0] + after[0], before[1] + after[1]];
+    const length = Math.hypot(sx, sy) || 1;
+    const reach = margin / Math.max(0.33, (sx / length) * before[0] + (sy / length) * before[1]);
+    return [point[0] + (sx / length) * reach, point[1] + (sy / length) * reach];
+  });
+}
 function builtAfter(building, year) {
   return (building.record?.built ?? 0) > year;
 }
@@ -1012,11 +1052,23 @@ function hideBuildingsAfter(year) {
     if (child.material !== partyWallMaterial) child.material.dispose();
   }
   pastUniforms.pastOn.value = false;
+  erasedBuildings = [];
   if (!year) return 0;
   const hidden = pastScenes.flatMap(({ buildings: listed, area, pictures }) => listed
     .filter((building) => building.ring.length >= 3 && builtAfter(building, year))
     .map((building) => ({ building, area, picture: pictures.get(eraShown) })));
   if (!hidden.length) return 0;
+  erasedBuildings = hidden.map(({ building }) => {
+    const easts = building.ring.map(([x]) => x);
+    const norths = building.ring.map(([, y]) => y);
+    return {
+      ring: building.ring,
+      west: Math.min(...easts) - MASK_MARGIN,
+      east: Math.max(...easts) + MASK_MARGIN,
+      south: Math.min(...norths) - MASK_MARGIN,
+      north: Math.max(...norths) + MASK_MARGIN,
+    };
+  });
 
   let [west, south, east, north] = [Infinity, Infinity, -Infinity, -Infinity];
   for (const { building } of hidden) {
@@ -1053,21 +1105,8 @@ function hideBuildingsAfter(year) {
 
   const walls = [];
   for (const { building, area, picture } of hidden) {
-    const inner = new THREE.ShapeGeometry(new THREE.Shape(building.ring.map(([x, y]) => new THREE.Vector2(x, y)))).rotateX(-Math.PI / 2).toNonIndexed();
-    const corners = [...inner.attributes.position.array];
-    inner.dispose();
-    building.ring.forEach(([ax, ay], index) => {
-      const [bx, by] = building.ring[(index + 1) % building.ring.length];
-      const length = Math.hypot(bx - ax, by - ay);
-      if (!length) return;
-      const [tx, ty] = [((bx - ax) / length) * MASK_MARGIN * 2, ((by - ay) / length) * MASK_MARGIN * 2];
-      const [nx, ny] = [-ty, tx];
-      const [sx, sy, ex, ey] = [ax - tx, ay - ty, bx + tx, by + ty];
-      const strip = [[sx - nx, sy - ny], [ex - nx, ey - ny], [ex + nx, ey + ny], [sx + nx, sy + ny]].map(([x, y]) => [x, 0, -y]);
-      corners.push(...strip[0], ...strip[1], ...strip[2], ...strip[0], ...strip[2], ...strip[3]);
-    });
-    const ground = new THREE.BufferGeometry();
-    ground.setAttribute('position', new THREE.Float32BufferAttribute(corners, 3));
+    const outline = widened(building.ring, MASK_MARGIN * 1.2);
+    const ground = new THREE.ShapeGeometry(new THREE.Shape(outline.map(([x, y]) => new THREE.Vector2(x, y)))).rotateX(-Math.PI / 2);
     const positions = ground.attributes.position;
     const uvs = new Float32Array(positions.count * 2);
     if (area) {
@@ -1109,6 +1148,7 @@ function hideBuildingsAfter(year) {
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(walls, 3));
     pastPatches.add(new THREE.Mesh(geometry, partyWallMaterial));
   }
+  if (sunOn) castShadows(pastPatches, { overlayMaterial: patchShadowMaterial, depthMaterial: undefined });
   return hidden.length;
 }
 async function addPast(gltf) {
@@ -1167,7 +1207,7 @@ function showEra(era) {
   for (const button of panel.eraButtons.children) button.classList.toggle('active', button.dataset.era === era);
   panel.pastLabel.textContent = era === TODAY
     ? 'Today\'s aerial photo. Pick a period to see the place as the plane saw it then, without the buildings put up since.'
-    : `The aerial photo of ${era} (IGN), on today's relief, without the ${hidden.toLocaleString('en')} building${hidden === 1 ? '' : 's'} put up after ${era.split('-').pop()} (year from the BDNB). Buildings pulled down since cannot come back: they show flat on the photo.`;
+    : `The aerial photo of ${era} (IGN), on today's relief, without the ${hidden.toLocaleString('en')} building${hidden === 1 ? '' : 's'} put up after ${era.split('-').pop()} (year from the BDNB, or BD TOPO when it lacks it). Buildings pulled down since cannot come back: they show flat on the photo.`;
 }
 function drawEraButtons() {
   panel.eraButtons.replaceChildren();
@@ -1297,7 +1337,7 @@ function drawFacts() {
   panel.factLabel.textContent = !shown
     ? 'No building records here: they come from the French national building database (BDNB), for France only.'
     : factShown === 'age'
-      ? `When each building was built, for ${shown.toLocaleString('en')} buildings of the national building database (BDNB). Click a building for its record.`
+      ? `When each building was built, for ${shown.toLocaleString('en')} buildings, from the national building database (BDNB), or BD TOPO when it lacks the year. Click a building for its record.`
       : `Energy label (DPE) of ${shown.toLocaleString('en')} buildings, from A (thrifty) to G (energy sieve), gathered in the BDNB. Buildings never audited stay uncolored. Click a building for its record.`;
 }
 function showFacts(kind) {
@@ -1338,18 +1378,23 @@ const shadowMaterial = new THREE.MeshLambertMaterial({
   polygonOffsetUnits: -8,
 });
 let sunOn = false;
+const patchShadowMaterial = shadowMaterial.clone();
+patchShadowMaterial.side = THREE.DoubleSide;
 hideable(shadowMaterial);
+const erasingDepthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+hideable(erasingDepthMaterial);
 
-function castShadows(content) {
+function castShadows(content, { overlayMaterial = shadowMaterial, depthMaterial = erasingDepthMaterial } = {}) {
   const meshes = [];
   content.traverse((object) => {
     if (object.isMesh && !object.userData.shadow && !isLandscape(object)) meshes.push(object);
   });
   for (const mesh of meshes) {
     mesh.castShadow = true;
+    mesh.customDepthMaterial = depthMaterial;
     mesh.material.shadowSide = THREE.DoubleSide;
     if (!mesh.geometry.attributes.normal) mesh.geometry.computeVertexNormals();
-    const overlay = new THREE.Mesh(mesh.geometry, shadowMaterial);
+    const overlay = new THREE.Mesh(mesh.geometry, overlayMaterial);
     overlay.receiveShadow = true;
     overlay.userData.shadow = true;
     overlay.raycast = () => {};
@@ -1360,10 +1405,12 @@ function castShadows(content) {
 
 function dropShadows() {
   const overlays = [];
-  world.traverse((object) => {
-    if (object.userData.shadow) overlays.push(object);
-    else if (object.isMesh) object.castShadow = false;
-  });
+  for (const root of [world, pastPatches]) {
+    root.traverse((object) => {
+      if (object.userData.shadow) overlays.push(object);
+      else if (object.isMesh) object.castShadow = false;
+    });
+  }
   for (const overlay of overlays) overlay.removeFromParent();
 }
 
@@ -1437,6 +1484,7 @@ panel.sun.addEventListener('click', () => {
     if (!panel.sunDate.value) panel.sunDate.value = new Date().toISOString().slice(0, 10);
     skyLight.visible = true;
     castShadows(world);
+    castShadows(pastPatches, { overlayMaterial: patchShadowMaterial, depthMaterial: undefined });
     placeSun();
   } else {
     sunLight.visible = false;
@@ -1461,6 +1509,7 @@ function inside(ring, east, north) {
 function buildingAt(east, north) {
   return buildings.find(
     (building) =>
+      !erasedBuildings.some((erased) => erased.ring === building.ring) &&
       east >= building.west &&
       east <= building.east &&
       north >= building.south &&
@@ -1572,7 +1621,7 @@ const pointer = new THREE.Vector2();
 function hitUnder(event) {
   pointer.set((event.clientX / window.innerWidth) * 2 - 1, -(event.clientY / window.innerHeight) * 2 + 1);
   raycaster.setFromCamera(pointer, camera);
-  return raycaster.intersectObject(world, true).find((hit) => hit.object.visible);
+  return raycaster.intersectObjects([world, pastPatches], true).find(standing);
 }
 
 let measuring = false;
@@ -1658,7 +1707,7 @@ down.firstHitOnly = true;
 down.ray.direction.set(0, -1, 0);
 function groundBelow(x, z, from) {
   down.ray.origin.set(x, from, z);
-  const hit = down.intersectObject(world, true).find((hit) => hit.object.visible);
+  const hit = down.intersectObjects([world, pastPatches], true).find(standing);
   return hit ? hit.point.y : null;
 }
 

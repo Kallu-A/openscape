@@ -24,7 +24,7 @@ mod trees;
 
 use building::Building;
 use clap::Parser;
-use country::{Country, Place};
+use country::{Country, Facts, Place, Sale};
 use image::{RgbImage, imageops};
 use mesh::{Horizon, Mesh, Provenance};
 use progress::{grouped, step};
@@ -185,17 +185,16 @@ fn run(country: &dyn Country, args: &Args) -> Result<()> {
         + SHARE_RELIEF
         + SHARE_MESH
         + SHARE_SOLAR
-        + SHARE_SALES
         + SHARE_RECORDS
         + (if args.history { SHARE_OLD_PHOTOS } else { 0 })
         + SHARE_WRITING;
     let landscape_share = if args.no_horizon { 0 } else { SHARE_LANDSCAPE };
     let settled = if tiles {
-        SHARE_ADDRESS + per_part
+        SHARE_ADDRESS + SHARE_SALES + per_part
     } else {
-        SHARE_ADDRESS + SHARE_BUILDINGS + SHARE_LIDAR
+        SHARE_ADDRESS + SHARE_SALES + SHARE_BUILDINGS + SHARE_LIDAR
     };
-    progress::plan(SHARE_ADDRESS + parts * per_part + landscape_share, settled);
+    progress::plan(SHARE_ADDRESS + SHARE_SALES + parts * per_part + landscape_share, settled);
     let place = step("finding the address", SHARE_ADDRESS, || {
         country.locate(&args.address)
     })?;
@@ -233,14 +232,17 @@ fn run(country: &dyn Country, args: &Args) -> Result<()> {
         progress::note("built tile by tile, as with --tiles: in one piece it would not fit in memory");
     }
 
+    let sales = step("property sales", SHARE_SALES, || {
+        Ok(or_nothing(country.sales(&area), "no property sales"))
+    })?;
     let mut points = ply::Writer::create(&output, country.credit())?;
     let (tally, mesh_output, mesh_use) = if tiles {
         let folder = output.with_file_name(format!("{name}.tiles"));
-        let (count, tally) = write_tiles(country, args, &place, &area, &folder, &mut points)?;
+        let (count, tally) = write_tiles(country, args, &place, &area, &sales, &folder, &mut points)?;
         (tally, folder, format!("{count} tiles, open the folder in the viewer"))
     } else {
         let glb_output = output.with_file_name(format!("{name}.glb"));
-        let tally = write_scene(country, args, &place, &area, &glb_output, &mut points)?;
+        let tally = write_scene(country, args, &place, &area, &sales, &glb_output, &mut points)?;
         (tally, glb_output, "mesh, for the viewer and game engines".to_string())
     };
     points.finish()?;
@@ -388,6 +390,7 @@ fn write_scene(
     args: &Args,
     place: &Place,
     area: &Area,
+    sales: &[Sale],
     path: &Path,
     points: &mut Points,
 ) -> Result<Tally> {
@@ -397,7 +400,7 @@ fn write_scene(
         points: colored,
         tally,
         ..
-    } = make_part(country, args, place, area, &Area::EVERYWHERE, None)?;
+    } = make_part(country, args, place, area, sales, &Area::EVERYWHERE, None)?;
     points.add(&colored)?;
     if !args.no_horizon {
         mesh.horizon = step("landscape around", SHARE_LANDSCAPE, || {
@@ -416,6 +419,7 @@ fn write_tiles(
     args: &Args,
     place: &Place,
     area: &Area,
+    sales: &[Sale],
     folder: &Path,
     points: &mut Points,
 ) -> Result<(usize, Tally)> {
@@ -465,7 +469,7 @@ fn write_tiles(
             points: colored,
             relief,
             tally,
-        } = make_part(country, args, place, &reach, &keep, lowest)?;
+        } = make_part(country, args, place, &reach, sales, &keep, lowest)?;
         total.add(tally);
         lowest = Some(mesh.origin[2]);
         points.add(&colored)?;
@@ -549,6 +553,7 @@ fn make_part(
     args: &Args,
     place: &Place,
     area: &Area,
+    sales: &[Sale],
     keep: &Area,
     lowest: Option<f64>,
 ) -> Result<Part> {
@@ -580,10 +585,12 @@ fn make_part(
         Ok(relief)
     })?;
 
-    let prices = step("property sales", SHARE_SALES, || {
-        let sales = or_nothing(country.sales(area), "no property sales");
-        Ok(prices::by_building(&sales, &buildings))
-    })?;
+    let nearby: Vec<Sale> = sales
+        .iter()
+        .filter(|sale| area.contains(sale.position[0], sale.position[1]))
+        .copied()
+        .collect();
+    let prices = prices::by_building(&nearby, &buildings);
     let records = step("building records", SHARE_RECORDS, || {
         let records = or_nothing(country.records(area), "no building records");
         Ok(records::by_building(&records, &buildings))
@@ -667,6 +674,10 @@ fn make_part(
         footprint.sun = solar.buildings.get(footprint.building).copied().flatten();
         footprint.price = prices.get(footprint.building).copied().flatten();
         footprint.facts = records.get(footprint.building).cloned().flatten();
+        if let Some(year) = buildings[footprint.building].built {
+            let facts = footprint.facts.get_or_insert_with(Facts::default);
+            facts.built = facts.built.or(Some(year));
+        }
     }
     mesh.provenance = provenance(country);
     tally.buildings = mesh.footprints.len();

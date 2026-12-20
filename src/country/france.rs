@@ -21,7 +21,7 @@ const WMS: Service = Service {
 };
 const NO_DATA_BELOW: f32 = -1000.0;
 const DVF: &str = "https://files.data.gouv.fr/geo-dvf/latest/csv";
-const SALE_YEARS: u32 = 6;
+const SALE_YEARS: u32 = 5;
 const SMALLEST_HOME: f64 = 9.0;
 const CHEAPEST: f64 = 500.0;
 const DEAREST: f64 = 30_000.0;
@@ -113,7 +113,7 @@ impl Country for France {
     }
 
     fn buildings(&self, area: &Area) -> crate::Result<Vec<Building>> {
-        let properties = "geometrie,nature,usage_1,construction_legere,nombre_d_etages,hauteur,materiaux_des_murs";
+        let properties = "geometrie,nature,usage_1,construction_legere,nombre_d_etages,hauteur,materiaux_des_murs,date_d_apparition";
         Ok(
             features("BDTOPO_V3:batiment", properties, Some(10_000), area)?
                 .iter()
@@ -231,7 +231,7 @@ impl Country for France {
             + 1970) as u32;
         let files: Vec<(String, u32)> = codes
             .iter()
-            .flat_map(|code| (this_year - SALE_YEARS..=this_year).map(move |year| (code.clone(), year)))
+            .flat_map(|code| (this_year - SALE_YEARS..this_year).map(move |year| (code.clone(), year)))
             .collect();
         Ok(files
             .par_iter()
@@ -450,6 +450,10 @@ fn building_from(feature: &Value) -> Building {
             .and_then(material_of),
         nature,
         usage,
+        built: properties["date_d_apparition"]
+            .as_str()
+            .and_then(|date| date.get(..4))
+            .and_then(|year| year.parse().ok()),
     }
 }
 
@@ -742,6 +746,21 @@ mod tests {
                 && (6_515_000.0..6_522_000.0).contains(&sale.position[1])
         }));
         assert_eq!(csv_fields(r#"a,"b, c",,d"#), ["a", "b, c", "", "d"]);
+    }
+
+    #[test]
+    fn a_building_keeps_the_year_it_appeared_and_none_when_bd_topo_does_not_know_it() {
+        let dated: Value = serde_json::from_str(
+            r#"{"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]},"properties":{"date_d_apparition":"1750-01-01Z"}}"#,
+        )
+        .unwrap();
+        let undated: Value = serde_json::from_str(
+            r#"{"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]},"properties":{"date_d_apparition":null}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(building_from(&dated).built, Some(1750));
+        assert_eq!(building_from(&undated).built, None);
     }
 
     #[test]

@@ -43,6 +43,7 @@ pub struct Railway {
     pub line: Vec<[f64; 2]>,
 }
 
+#[derive(Clone, Copy)]
 pub struct Sale {
     pub position: [f64; 2],
     pub price_per_square_meter: f64,
