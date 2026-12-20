@@ -1,6 +1,10 @@
 mod france;
+mod osm;
+mod swiss_grid;
+mod switzerland;
 #[cfg(test)]
 pub mod testland;
+mod wms;
 
 use crate::building::Building;
 use crate::geometry::Ring;
@@ -57,9 +61,13 @@ pub trait Country: Sync {
 pub fn named(name: &str) -> crate::Result<Box<dyn Country>> {
     match name.to_lowercase().as_str() {
         "fr" | "france" => Ok(Box::new(france::France)),
-        other => {
-            Err(format!("no data sources for the country \"{other}\" yet, only fr (France)").into())
+        "ch" | "switzerland" | "suisse" | "schweiz" | "svizzera" => {
+            Ok(Box::new(switzerland::Switzerland))
         }
+        other => Err(format!(
+            "no data sources for the country \"{other}\" yet, only fr (France) and ch (Switzerland)"
+        )
+        .into()),
     }
 }
 
@@ -71,6 +79,7 @@ mod tests {
     fn a_country_is_found_by_its_code_or_name_and_an_unknown_one_is_refused() {
         assert_eq!(named("FR").unwrap().code(), "fr");
         assert_eq!(named("France").unwrap().code(), "fr");
+        assert_eq!(named("Suisse").unwrap().code(), "ch");
         assert!(named("atlantis").is_err());
     }
 }

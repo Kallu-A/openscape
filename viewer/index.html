@@ -7,65 +7,116 @@
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #111; color: #eee; font: 14px/1.45 system-ui, sans-serif; }
   canvas { display: block; }
-  #panel { position: fixed; top: 12px; left: 12px; width: 300px; padding: 12px 14px; border-radius: 8px; background: rgba(18, 20, 26, 0.84); backdrop-filter: blur(6px); }
-  #panel h1 { margin: 0 0 10px; font-size: 15px; }
-  .button, button { display: inline-block; margin: 0 6px 6px 0; padding: 5px 10px; border: 1px solid #556; border-radius: 5px; background: #2a2e38; color: #eee; font: inherit; cursor: pointer; }
+  [hidden] { display: none !important; }
+  #panel { position: fixed; top: 12px; left: 12px; width: 312px; max-height: calc(100% - 24px); overflow-y: auto; padding: 10px 14px 12px; border-radius: 10px; background: rgba(18, 20, 26, 0.88); backdrop-filter: blur(6px); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); }
+  #panel header { display: flex; align-items: center; gap: 6px; }
+  #panel h1 { flex: 1; margin: 0; font-size: 16px; letter-spacing: 0.02em; }
+  #panel h2 { margin: 12px 0 6px; color: #8f98ad; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+  #content { margin-top: 10px; }
+  .group { display: flex; flex-wrap: wrap; gap: 6px; }
+  .button, button { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid #4b5163; border-radius: 6px; background: #262a34; color: #eee; font: inherit; cursor: pointer; }
+  .button:hover, button:hover { border-color: #7d8aa8; background: #2e3340; }
+  .primary { background: #3b5b9a; border-color: #5f7fc0; }
+  .primary:hover { background: #456aaf; }
   button:disabled { opacity: 0.4; cursor: default; }
-  button.active { background: #4a5a7a; border-color: #8aa; }
-  #search { display: flex; gap: 6px; margin: 4px 0 6px; }
-  #search input { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid #556; border-radius: 5px; background: #1b1e26; color: #eee; font: inherit; }
-  #search button { margin: 0; }
-  #status { margin: 6px 0 0; color: #bbc; }
-  #help { margin: 8px 0 0; color: #99a; font-size: 12px; }
-  #info { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 10px 0 0; padding-top: 8px; border-top: 1px solid #445; }
+  button.active:not(.toggle) { background: #4a5a7a; border-color: #8aa; }
+  .toggle::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: #4b5163; }
+  .toggle.active::before { background: #5fd38d; box-shadow: 0 0 6px #5fd38d; }
+  button.icon { width: 26px; height: 26px; justify-content: center; padding: 0; border-radius: 50%; }
+  kbd { padding: 0 5px; border: 1px solid #5d6478; border-radius: 4px; background: #1b1e26; color: #c8cfe0; font: 11px/1.5 ui-monospace, monospace; }
+  #search { display: flex; gap: 6px; margin: 2px 0 0; }
+  #search input { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid #4b5163; border-radius: 6px; background: #1b1e26; color: #eee; font: inherit; }
+  #status { margin: 12px 0 0; color: #b6bdcc; font-size: 13px; }
+  #info { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 10px 0 0; padding: 8px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.05); }
   #info:empty { display: none; }
-  #info dt { color: #99a; }
+  #info dt { color: #8f98ad; }
   #info dd { margin: 0; }
-  .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 6px; }
-  .row[hidden] { display: none; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0 0; padding: 8px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.05); }
   .row input[type=range] { flex: 1; min-width: 0; }
-  .row input[type=date] { padding: 3px 6px; border: 1px solid #556; border-radius: 5px; background: #1b1e26; color: #eee; font: inherit; color-scheme: dark; }
-  .row span { width: 100%; color: #bbc; font-size: 12px; }
+  .row input[type=date] { padding: 3px 6px; border: 1px solid #4b5163; border-radius: 6px; background: #1b1e26; color: #eee; font: inherit; color-scheme: dark; }
+  .row span { width: 100%; color: #b6bdcc; font-size: 12px; }
+  #welcome { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(8, 10, 16, 0.55); }
+  #welcome .card { max-width: 480px; padding: 22px 26px; border-radius: 12px; background: #1a1d25; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5); }
+  #welcome h2 { margin: 0 0 12px; font-size: 18px; }
+  #welcome ol { margin: 0; padding-left: 20px; }
+  #welcome li { margin: 0 0 8px; }
+  #welcome code { color: #c8cfe0; }
+  #welcome .hint { margin: 12px 0 16px; color: #8f98ad; font-size: 13px; }
+  #welcome .actions { display: flex; justify-content: flex-end; gap: 8px; }
   #drop { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(70, 130, 220, 0.25); font-size: 22px; pointer-events: none; }
   body.dragging #drop { display: flex; }
 </style>
 </head>
 <body>
 <div id="panel">
-  <h1>openscape viewer</h1>
-  <label class="button">Open a .glb<input id="file" type="file" accept=".glb,.json" multiple hidden></label>
-  <label class="button">Open a folder<input id="folder" type="file" webkitdirectory hidden></label>
-  <form id="search">
-    <input id="address" placeholder="Go to an address" disabled>
-    <button id="go" disabled>Go</button>
-  </form>
-  <button id="sky" disabled>Night sky</button>
-  <button id="walk" disabled>Walk (F)</button>
-  <button id="measure" disabled>Measure (M)</button>
-  <button id="landscape" disabled class="active">Landscape</button>
-  <button id="haze" disabled>Haze</button>
-  <button id="edge" disabled class="active">Detail edge</button>
-  <button id="streets" disabled>Street names</button>
-  <button id="rails" disabled class="active">Rails</button>
-  <button id="water" disabled class="active">Water</button>
-  <button id="flood" disabled>Flood</button>
-  <button id="sun" disabled>Sun</button>
-  <button id="link" disabled>Copy link</button>
-  <button id="shot" disabled>Screenshot</button>
-  <div id="floodRow" class="row" hidden>
-    <input id="floodLevel" type="range" min="0" max="30" step="0.1" value="2">
-    <span id="floodLabel"></span>
+  <header>
+    <h1>openscape</h1>
+    <button id="guide" class="icon" title="How to use the viewer">?</button>
+    <button id="fold" class="icon" title="Fold the panel away">-</button>
+  </header>
+  <div id="content">
+    <div class="group">
+      <label class="button primary" title="Open a .glb made by openscape">Open a .glb<input id="file" type="file" accept=".glb,.json" multiple hidden></label>
+      <label class="button" title="Open a .tiles folder, made with --tiles or a large radius">Open a tiles folder<input id="folder" type="file" webkitdirectory hidden></label>
+    </div>
+    <div id="tools" hidden>
+      <h2>Go to</h2>
+      <form id="search">
+        <input id="address" placeholder="An address in the scene" title="Fly to an address, if it lies in the scene">
+        <button id="go" title="Fly there">Go</button>
+      </form>
+      <h2>Explore</h2>
+      <div class="group">
+        <button id="walk" title="Walk the streets at eye height: W A S D or the arrows, Shift to run, the mouse to look around, Esc to stop">Walk <kbd>F</kbd></button>
+        <button id="measure" title="Click two points to read their distance, how far apart they are across and their difference in height">Measure <kbd>M</kbd></button>
+        <button id="flood" title="Raise a sheet of water to the level you pick and see which streets and ground floors it reaches">Flood</button>
+        <button id="sun" title="Light the scene for a day and an hour, from the real position of the sun, and see where the shade falls">Sun</button>
+      </div>
+      <div id="floodRow" class="row" hidden>
+        <input id="floodLevel" type="range" min="0" max="30" step="0.1" value="2" title="Water level above the lowest ground">
+        <span id="floodLabel"></span>
+      </div>
+      <div id="sunRow" class="row" hidden>
+        <input id="sunDate" type="date" title="Day">
+        <input id="sunHour" type="range" min="4" max="22" step="0.25" value="15" title="Hour of the day, local time">
+        <span id="sunLabel"></span>
+      </div>
+      <h2>Show</h2>
+      <div class="group">
+        <button id="landscape" class="toggle active" title="The low-detail landscape around the scene">Landscape</button>
+        <button id="streets" class="toggle" title="Lay the street names on the roadway (click a street for its name either way)">Street names</button>
+        <button id="rails" class="toggle active" title="Tram and train tracks, drawn on the ground">Rails</button>
+        <button id="water" class="toggle active" title="Rippling water that mirrors the sky, over rivers and ponds">Water</button>
+        <button id="edge" class="toggle active" title="A light-blue line where the detailed scene ends and the landscape begins">Detail edge</button>
+        <button id="haze" class="toggle" title="Blur the far edge of the landscape into the sky">Haze</button>
+        <button id="sky" title="Switch between the day and the night sky">Night sky</button>
+      </div>
+      <h2>Share</h2>
+      <div class="group">
+        <button id="link" title="Copy a link that opens on this same view">Copy link</button>
+        <button id="shot" title="Save the view as a PNG picture">Screenshot</button>
+      </div>
+    </div>
+    <p id="status">No scene yet: drop a .glb or a tiles folder anywhere on the page.</p>
+    <dl id="info"></dl>
   </div>
-  <div id="sunRow" class="row" hidden>
-    <input id="sunDate" type="date">
-    <input id="sunHour" type="range" min="4" max="22" step="0.25" value="15">
-    <span id="sunLabel"></span>
+</div>
+<div id="welcome" hidden>
+  <div class="card">
+    <h2>Welcome to the openscape viewer</h2>
+    <ol>
+      <li><b>Open a scene</b>: drop a <code>.glb</code> made by openscape, or its <code>.tiles</code> folder, anywhere on the page, or use the Open buttons.</li>
+      <li><b>Move around</b>: drag to turn, right-drag to slide, scroll to zoom.</li>
+      <li><b>Click</b> a building, a street or a railway to see what it is.</li>
+      <li><b>Explore</b>: walk the streets (<kbd>F</kbd>), measure a distance (<kbd>M</kbd>), flood the streets, follow the sun through the day.</li>
+      <li><b>Show</b> or hide the landscape, street names, rails and water, and <b>share</b> a link to the view or a picture of it.</li>
+    </ol>
+    <p class="hint">Hover any button to see what it does. The ? button at the top of the panel brings this back.</p>
+    <div class="actions">
+      <label class="button primary">Open a .glb<input id="welcomeFile" type="file" accept=".glb,.json" multiple hidden></label>
+      <button id="welcomeClose">Got it</button>
+    </div>
   </div>
-  <p id="status">Drop a GLB made by openscape, or a tiles folder with its scene.json, anywhere.</p>
-  <p id="help" hidden>Drag to turn, scroll to zoom, right-drag to pan, click a building for its details.
-    Walk: W A S D or arrows, Shift to run, the mouse to look around, Esc to stop.
-    Measure: click two points.</p>
-  <dl id="info"></dl>
 </div>
 <div id="drop">Drop the .glb or the tiles folder</div>
 
@@ -101,7 +152,7 @@ const ATMOSPHERES = {
 };
 
 const panel = Object.fromEntries(
-  ['file', 'folder', 'address', 'go', 'search', 'sky', 'walk', 'measure', 'landscape', 'haze', 'edge', 'streets', 'rails', 'water', 'flood', 'sun', 'floodRow', 'floodLevel', 'floodLabel', 'sunRow', 'sunDate', 'sunHour', 'sunLabel', 'link', 'shot', 'status', 'help', 'info'].map((id) => [id, document.getElementById(id)]),
+  ['file', 'folder', 'address', 'go', 'search', 'sky', 'walk', 'measure', 'landscape', 'haze', 'edge', 'streets', 'rails', 'water', 'flood', 'sun', 'floodRow', 'floodLevel', 'floodLabel', 'sunRow', 'sunDate', 'sunHour', 'sunLabel', 'link', 'shot', 'status', 'info', 'tools', 'welcome', 'guide', 'fold', 'content', 'welcomeFile', 'welcomeClose'].map((id) => [id, document.getElementById(id)]),
 );
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -337,12 +388,13 @@ function viewLink() {
 function showStatus() {
   const tiles = totalTiles ? `, ${loadedTiles}/${totalTiles} tiles` : '';
   const weight = fileBytes ? `, ${(fileBytes / 1e6).toFixed(1)} MB` : '';
-  panel.status.textContent = `${fileName}: ${(triangles / 1e6).toFixed(2)} M triangles, ${buildings.length} buildings${tiles}${weight}`;
+  panel.status.textContent = `${fileName}: ${(triangles / 1e6).toFixed(2)} M triangles, ${buildings.length} building${buildings.length === 1 ? '' : 's'}${tiles}${weight}`;
 }
 
 function enableControls() {
   for (const control of [panel.sky, panel.walk, panel.measure, panel.landscape, panel.haze, panel.edge, panel.streets, panel.rails, panel.water, panel.flood, panel.sun, panel.link, panel.shot, panel.address, panel.go]) control.disabled = false;
-  panel.help.hidden = false;
+  panel.tools.hidden = false;
+  showWelcome(false);
 }
 
 const loader = new GLTFLoader();
@@ -500,6 +552,34 @@ async function filesFromEntry(entry) {
 }
 
 panel.file.addEventListener('change', () => openFiles([...panel.file.files]));
+panel.welcomeFile.addEventListener('change', () => openFiles([...panel.welcomeFile.files]));
+
+function showWelcome(shown) {
+  panel.welcome.hidden = !shown;
+  if (!shown) {
+    try {
+      localStorage.setItem('openscape.welcomed', 'yes');
+    } catch {}
+  }
+}
+const welcomed = (() => {
+  try {
+    return localStorage.getItem('openscape.welcomed') === 'yes';
+  } catch {
+    return false;
+  }
+})();
+panel.welcome.hidden = welcomed;
+panel.guide.addEventListener('click', () => showWelcome(panel.welcome.hidden));
+panel.welcomeClose.addEventListener('click', () => showWelcome(false));
+panel.welcome.addEventListener('click', (event) => {
+  if (event.target === panel.welcome) showWelcome(false);
+});
+panel.fold.addEventListener('click', () => {
+  panel.content.hidden = !panel.content.hidden;
+  panel.fold.textContent = panel.content.hidden ? '+' : '-';
+  panel.fold.title = panel.content.hidden ? 'Unfold the panel' : 'Fold the panel away';
+});
 panel.folder.addEventListener('change', () => openFiles([...panel.folder.files]));
 addEventListener('dragover', (event) => { event.preventDefault(); document.body.classList.add('dragging'); });
 addEventListener('dragleave', () => document.body.classList.remove('dragging'));
@@ -744,7 +824,7 @@ panel.rails.addEventListener('click', () => {
   panel.rails.classList.toggle('active', railOverlay.visible);
 });
 
-const TIME_ZONES = { fr: 'Europe/Paris' };
+const TIME_ZONES = { fr: 'Europe/Paris', ch: 'Europe/Zurich' };
 const SHADOW_REACH = 400;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -1080,6 +1160,11 @@ const GEOCODERS = {
     const answer = await (await fetch(`https://data.geopf.fr/geocodage/search?q=${encodeURIComponent(text)}&limit=1`)).json();
     const found = answer.features?.[0];
     return found && { label: found.properties.label, x: found.properties.x, y: found.properties.y };
+  },
+  ch: async (text) => {
+    const answer = await (await fetch(`https://api3.geo.admin.ch/rest/services/api/SearchServer?searchText=${encodeURIComponent(text)}&type=locations&sr=2056&limit=1`)).json();
+    const found = answer.results?.[0]?.attrs;
+    return found && { label: found.label.replace(/<[^>]*>/g, ''), x: found.y, y: found.x };
   },
 };
 

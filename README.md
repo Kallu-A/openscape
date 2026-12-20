@@ -1,6 +1,6 @@
 # openscape
 
-Type an address, get a textured 3D scene of the place, in Rust, from open data only: the airborne laser scan for the shapes, the aerial photo for the colors, the building database for the facades. It covers France today, from IGN data, and each country's sources plug in behind one trait (see [Adding a country](#adding-a-country)).
+Type an address, get a textured 3D scene of the place, in Rust, from open data only: the airborne laser scan for the shapes, the aerial photo for the colors, the building database for the facades. It covers France, from IGN data, and Switzerland, from swisstopo and OpenStreetMap data; each country's sources plug in behind one trait (see [Countries](#countries)).
 
 ```sh
 openscape "place du capitole toulouse" --radius 100
@@ -97,6 +97,10 @@ Build with `--release`: the debug build is many times slower on the roof fitting
 src/main.rs           command line, the steps from address to files, in one piece or tile by tile
 src/country/mod.rs    the Country trait every country's data sources implement, and the list of countries
 src/country/france.rs France: IGN geocoder, LiDAR HD, BD ORTHO, RGE ALTI and BD TOPO, read into the generic model
+src/country/switzerland.rs Switzerland: swisstopo search, swissSURFACE3D, SWISSIMAGE and swissALTI3D, buildings from OpenStreetMap
+src/country/swiss_grid.rs  GPS (WGS84) to Swiss LV95 coordinates and back, swisstopo's rigorous formulas
+src/country/osm.rs    OpenStreetMap through Overpass: buildings, water, woods, streets and railways, for any country
+src/country/wms.rs    maps asked piece by piece from a WMS service (aerial photos, terrain)
 src/country/testland.rs a made-up country with a few buildings, a tree and a pond, for the end-to-end tests
 src/building.rs       the generic building: outline, kind, floors, height, wall material
 src/http.rs           HTTP requests retried while a service is busy, through the cache
@@ -130,6 +134,7 @@ src/ply.rs            PLY export (points), written as they come
 src/glb.rs            GLB export (mesh, photo embedded, building details for the viewer)
 viewer/index.html     Three.js viewer: sky, day and night, tiles, walking, measuring, address search, building details
 tests/fixtures/ign/   small real IGN answers (geocoder, BD TOPO buildings, roads and railways, RGE ALTI), to test the French adapter offline
+tests/fixtures/swisstopo/ and osm/  small real swisstopo and OpenStreetMap answers, to test the Swiss adapter offline
 ```
 
 `cargo test` runs offline: the French adapter reads the recorded IGN answers, and the whole chain, from the address to the PLY, the GLB and the tiles, runs on Testland.
@@ -144,11 +149,24 @@ The LiDAR tiles and the photo tiles download in parallel, and the heavy steps (r
 - The roof lean is measured once for the whole square (once per tile with `--tiles`). Where the aerial photo is stitched from two flights, part of the roofs keep a small offset, and with `--tiles` a roof across two tiles can show a small step in its photo at the tile edge.
 - In one piece, large squares get heavy fast: about 1.4 million points for `--radius 100` in a city center, 12 million for `--radius 300`. With `--tiles` only one tile is held at a time.
 
+## Countries
+
+| `--country` | Data | LiDAR |
+|---|---|---|
+| `fr` (default) | IGN: Géoplateforme geocoder, LiDAR HD, BD ORTHO 20 cm, RGE ALTI, BD TOPO buildings, water, woods, roads and railways | LiDAR HD (COPC), most of mainland France; elsewhere stand-in points |
+| `ch` | swisstopo: geo.admin.ch search, swissSURFACE3D, SWISSIMAGE 10 cm, swissALTI3D 2 m; OpenStreetMap for buildings, water, woods, streets and railways | swissSURFACE3D flown since 2024 comes as COPC (Geneva, Vaud and the west so far, the rest as swisstopo flies it again); elsewhere stand-in points on swissALTI3D, with OpenStreetMap heights |
+
+```sh
+openscape --country ch "Place du Molard, Genève"
+```
+
+Swiss data is free to use with the credit "swisstopo"; OpenStreetMap data is under the Open Database License, credited "OpenStreetMap contributors". Both land in the files. OpenStreetMap is read through the public Overpass server, which can be busy: each request is retried, and a run on the same place reuses the cache.
+
 ## Adding a country
 
 Everything that depends on a country sits behind the `Country` trait in `src/country/mod.rs`: find an address, read the LiDAR points of a square (an empty list when there are none, and the scene falls back to the terrain model), fetch the aerial photo and the terrain model, and list the buildings, water surfaces, vegetation, named streets and railways; the place found for an address also gives its latitude and longitude, for the sun. The rest of the chain works in meters around the address and knows no country.
 
-1. Write `src/country/<country>.rs` with a unit struct implementing `Country`. Work in the country's own projected coordinate system, in meters (such as Lambert-93 for France), and say which one in `coordinates`.
+1. Write `src/country/<country>.rs` with a unit struct implementing `Country`. Work in the country's own projected coordinate system, in meters (such as Lambert-93 for France or LV95 for Switzerland), and say which one in `coordinates`. Two shared pieces help: `wms::Service` fetches aerial photos and terrain maps from a WMS service piece by piece, and `osm` reads buildings, water, woods, streets and railways from OpenStreetMap anywhere, given a function from GPS degrees to the country's meters (see `swiss_grid.rs`). LiDAR read as COPC works as is through `scene::read_points`.
 2. Read the national building database into the generic `Building`: its `Kind` (home, shop, works, worship, monument, shed), floors, height and wall `Material`, keeping the source's own words in `nature` and `usage` for the viewer. Read vegetation into a `Cover` (trees, conifers, open ground).
 3. Give the data credit the license asks for in `credit`; it lands in the GLB and PLY files.
 4. Register the country by its code in `country::named`, so that `--country <code>` picks it.
