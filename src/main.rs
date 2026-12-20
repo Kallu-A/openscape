@@ -560,10 +560,11 @@ fn make_part(
 
     let street_facades = if args.street_photos {
         step("street photos for the facades", SHARE_STREET_PHOTOS, || {
-            let photos = street_photos::fetch(country, place, area).unwrap_or_else(|error| {
+            let mut photos = street_photos::fetch(country, place, area).unwrap_or_else(|error| {
                 progress::warn(&format!("no street photos: {error}"));
                 Vec::new()
             });
+            street_photos::settle(&mut photos, &streets);
             Ok(street_photos::facades(&buildings, &relief, &photos))
         })?
     } else {

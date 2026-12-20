@@ -1,5 +1,5 @@
 use crate::building::Building;
-use crate::country::{Country, Place};
+use crate::country::{Country, Place, Street};
 use crate::facades::{self, Look, Style};
 use crate::http::get;
 use crate::relief::Relief;
@@ -16,8 +16,12 @@ const MARGIN: f64 = 30.0;
 const MOST_PICTURES: usize = 400;
 const SPACING: f64 = 4.0;
 const EYE_HEIGHT: f64 = 2.5;
-const NEAREST: f64 = 3.0;
-const FARTHEST: f64 = 35.0;
+const NEAREST: f64 = 4.0;
+const FARTHEST: f64 = 20.0;
+const FRONTAL: f64 = 0.82;
+const USUAL_ROADWAY: f64 = 5.0;
+const SIDEWALK: f64 = 2.5;
+const SETTLE_REACH: f64 = 10.0;
 const PHOTOS_PER_WALL: usize = 3;
 const PIXELS_PER_METER: f64 = 16.0;
 const LARGEST_TEXTURE: f64 = 1024.0;
@@ -208,7 +212,7 @@ pub fn facades(buildings: &[Building], relief: &Relief, photos: &[StreetPhoto]) 
                     let offset = [photo.position[0] - start[0], photo.position[1] - start[1]];
                     let away = offset[0] * outward[0] + offset[1] * outward[1];
                     let beside = offset[0] * along[0] + offset[1] * along[1];
-                    let facing = (NEAREST..FARTHEST).contains(&away) && (-10.0..length + 10.0).contains(&beside);
+                    let facing = (NEAREST..FARTHEST).contains(&away) && (-5.0..length + 5.0).contains(&beside);
                     facing.then(|| ((away - 10.0).abs() + 0.3 * (beside - length / 2.0).abs(), photo))
                 })
                 .collect();
@@ -236,7 +240,8 @@ pub fn facades(buildings: &[Building], relief: &Relief, photos: &[StreetPhoto]) 
                 let [x, y] = at(share, 0.05);
                 let z = top - (row as f64 + 0.5) / height as f64 * (top - bottom);
                 for ((_, photo), &eye) in candidates.iter().zip(&eyes) {
-                    if sees(relief, index, eye, [x, y, z])
+                    if frontal([x, y], [eye[0], eye[1]], outward)
+                        && sees(relief, index, eye, [x, y, z])
                         && let Some(color) = color_at(photo, eye, [x, y, z])
                     {
                         seen += 1;
@@ -261,6 +266,53 @@ pub fn facades(buildings: &[Building], relief: &Relief, photos: &[StreetPhoto]) 
             })
         })
         .collect()
+}
+
+pub fn settle(photos: &mut [StreetPhoto], streets: &[Street]) {
+    for photo in photos {
+        let position = photo.position;
+        let nearest = streets
+            .iter()
+            .flat_map(|street| {
+                street
+                    .line
+                    .windows(2)
+                    .map(move |pair| (closest(position, pair[0], pair[1]), street.width))
+            })
+            .map(|(foot, width)| {
+                let distance = (position[0] - foot[0]).hypot(position[1] - foot[1]);
+                (distance, foot, width.unwrap_or(USUAL_ROADWAY) / 2.0 + SIDEWALK)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((distance, foot, corridor)) = nearest
+            && distance > corridor
+            && distance <= SETTLE_REACH
+        {
+            let pull = corridor / distance;
+            photo.position = [
+                foot[0] + (position[0] - foot[0]) * pull,
+                foot[1] + (position[1] - foot[1]) * pull,
+            ];
+        }
+    }
+}
+
+fn closest(point: [f64; 2], from: [f64; 2], to: [f64; 2]) -> [f64; 2] {
+    let along = [to[0] - from[0], to[1] - from[1]];
+    let length = along[0] * along[0] + along[1] * along[1];
+    let share = if length > 0.0 {
+        (((point[0] - from[0]) * along[0] + (point[1] - from[1]) * along[1]) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    [from[0] + along[0] * share, from[1] + along[1] * share]
+}
+
+fn frontal(point: [f64; 2], eye: [f64; 2], outward: [f64; 2]) -> bool {
+    let toward = [eye[0] - point[0], eye[1] - point[1]];
+    let distance = toward[0].hypot(toward[1]);
+    (NEAREST..FARTHEST).contains(&distance)
+        && (toward[0] * outward[0] + toward[1] * outward[1]) / distance >= FRONTAL
 }
 
 fn sees(relief: &Relief, building: usize, eye: [f64; 3], point: [f64; 3]) -> bool {
@@ -325,6 +377,39 @@ mod tests {
         assert_eq!(high, [1024, 256]);
         assert_eq!(ahead, [1024, 512]);
         assert!(pixel_of(Lens::Flat { field_of_view: 90.0 }, 90.0, size, eye, [-10.0, 0.0, 2.5]).is_none());
+    }
+
+    #[test]
+    fn a_wall_takes_only_pictures_taken_close_and_nearly_in_front_of_it() {
+        let outward = [0.0, 1.0];
+
+        assert!(frontal([0.0, 0.0], [0.0, 10.0], outward));
+        assert!(frontal([0.0, 0.0], [5.0, 10.0], outward));
+        assert!(!frontal([0.0, 0.0], [15.0, 10.0], outward));
+        assert!(!frontal([0.0, 0.0], [0.0, 30.0], outward));
+        assert!(!frontal([0.0, 0.0], [0.0, -10.0], outward));
+    }
+
+    #[test]
+    fn a_camera_the_gps_put_inside_a_building_is_drawn_back_to_the_street() {
+        let street = Street {
+            name: "Rue du Test".to_string(),
+            line: vec![[0.0, 0.0], [100.0, 0.0]],
+            width: Some(6.0),
+        };
+        let photo = |y: f64| StreetPhoto {
+            position: [50.0, y],
+            heading: 0.0,
+            lens: Lens::Panorama,
+            image: RgbImage::new(2, 1),
+        };
+        let mut photos = [photo(8.0), photo(2.0), photo(30.0)];
+
+        settle(&mut photos, &[street]);
+
+        assert!((photos[0].position[1] - 5.5).abs() < 1e-9);
+        assert!((photos[1].position[1] - 2.0).abs() < 1e-9);
+        assert!((photos[2].position[1] - 30.0).abs() < 1e-9);
     }
 
     #[test]

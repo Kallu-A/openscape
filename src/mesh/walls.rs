@@ -9,6 +9,9 @@ use crate::relief::Relief;
 const CORNICE: f64 = 0.5;
 const NARROWEST_WINDOWED_WALL: f64 = 1.8;
 const EAVE_INSET: f64 = 0.75;
+const WALL_STEP: f64 = 1.5;
+const ROOF_STEP: f64 = 3.0;
+const OUTLINE_REACH: f64 = 1.0;
 const EAVE_REACH: i32 = 4;
 
 pub(super) struct Walls<'a> {
@@ -32,11 +35,19 @@ impl Walls<'_> {
             .max_by(|&a, &b| heights[a].total_cmp(&heights[b]))
             .unwrap_or(0);
         let rise = heights[highest] - heights.iter().copied().fold(f64::INFINITY, f64::min);
+        let middle = [0, 1, 2]
+            .map(|axis| quad.iter().map(|&index| corners[index][axis]).sum::<f64>() / 4.0);
+        let owners = quad.map(|index| relief.buildings.at(corners[index][0], corners[index][1]));
+        let inside_one_roof = !owners[0].is_nan()
+            && owners.iter().all(|&owner| owner == owners[0])
+            && self
+                .outlines
+                .distance([middle[0], middle[1]])
+                .is_none_or(|distance| distance > OUTLINE_REACH);
+        let step = if inside_one_roof { ROOF_STEP } else { WALL_STEP };
 
-        let wall = (rise > 1.5).then(|| {
+        let wall = (rise > step).then(|| {
             let [x, y, _] = corners[quad[highest]];
-            let middle = [0, 1, 2]
-                .map(|axis| quad.iter().map(|&index| corners[index][axis]).sum::<f64>() / 4.0);
             let east =
                 surface.at(middle[0] + 1.5, middle[1]) - surface.at(middle[0] - 1.5, middle[1]);
             let north =

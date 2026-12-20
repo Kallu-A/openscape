@@ -18,6 +18,12 @@ const AROUND: [(i64, i64); 9] = [
 ];
 const REFITS: usize = 4;
 const SETTLING_ROUNDS: usize = 3;
+const LOWEST_STACK: f64 = 1.2;
+const SMALLEST_STACK: usize = 2;
+const LARGEST_STACK: usize = 8;
+const LONGEST_STACK: f64 = 2.0;
+const ROOF_AREA_PER_STACK: f64 = 40.0;
+const MOST_STACKS: usize = 8;
 
 pub struct Chimney {
     pub low: [f64; 2],
@@ -124,8 +130,17 @@ fn flattened(cells: &[[f64; 3]], step: f64) -> (Vec<[f64; 3]>, Vec<Chimney>) {
             chimney.base = chimney.base.min(rising[index].unwrap_or(z));
             chimney.top = chimney.top.max(z);
         }
-        chimneys.push(chimney);
+        let longest = (chimney.high[0] - chimney.low[0]).max(chimney.high[1] - chimney.low[1]);
+        let stack = (SMALLEST_STACK..=LARGEST_STACK).contains(&cluster.len())
+            && longest <= LONGEST_STACK
+            && chimney.top - chimney.base >= LOWEST_STACK;
+        if stack {
+            chimneys.push(chimney);
+        }
     }
+    chimneys.sort_by(|a, b| (b.top - b.base).total_cmp(&(a.top - a.base)));
+    let roof_area = local.len() as f64 * step * step;
+    chimneys.truncate(((roof_area / ROOF_AREA_PER_STACK).ceil() as usize).clamp(1, MOST_STACKS));
 
     let flat: Vec<[f64; 3]> = (0..local.len())
         .map(|index| {
@@ -422,7 +437,7 @@ mod tests {
     #[test]
     fn two_roof_levels_keep_their_own_height_and_a_chimney_becomes_a_block_on_a_flat_roof() {
         let (surface, chimneys) = roof_of(|x, y| {
-            if x == 2.25 && y == 2.25 {
+            if (x == 2.25 || x == 2.75) && y == 2.25 {
                 10.0
             } else if x < 0.0 {
                 12.0
@@ -439,5 +454,28 @@ mod tests {
         assert!(
             (chimneys[0].low[0] - 2.0).abs() < 0.01 && (chimneys[0].high[1] - 2.5).abs() < 0.01
         );
+    }
+
+    #[test]
+    fn dormers_and_vent_pipes_melt_into_the_roof_and_only_a_tall_stack_stays() {
+        let (surface, chimneys) = roof_of(|x, y| {
+            let stack = (x == -2.25 || x == -1.75) && (y == -2.25 || y == -1.75);
+            let vent = (x == 2.25 || x == 3.25) && y == 3.25;
+            let dormer = (0.5..2.0).contains(&x) && (-3.0..-2.0).contains(&y);
+            if stack {
+                10.0
+            } else if vent {
+                9.5
+            } else if dormer {
+                8.9
+            } else {
+                8.0
+            }
+        });
+
+        assert_eq!(chimneys.len(), 1);
+        assert!((chimneys[0].top - 10.0).abs() < 0.01);
+        assert!((surface.at(2.25, 3.25) - 8.0).abs() < 0.01);
+        assert!((surface.at(1.25, -2.25) - 8.0).abs() < 0.01);
     }
 }
