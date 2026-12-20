@@ -1,5 +1,4 @@
 use super::{FacadeSurface, Mesh, local};
-use crate::street_photos::PhotoFacade;
 use crate::building::Material;
 use crate::facades::{Look, Openings, Style};
 use crate::outlines::Outlines;
@@ -15,7 +14,6 @@ const OUTLINE_REACH: f64 = 1.0;
 const EAVE_REACH: i32 = 4;
 
 pub(super) struct Walls<'a> {
-    pub(super) street_facades: &'a [PhotoFacade],
     pub(super) relief: &'a Relief,
     pub(super) outlines: &'a Outlines,
     pub(super) styles: &'a [Style],
@@ -111,35 +109,6 @@ impl Walls<'_> {
             .distance([middle[0], middle[1]])
             .is_some_and(|distance| distance < 0.6);
         let flats = style.look.openings == Openings::Windows;
-
-        let photographed = edge.filter(|_| building.is_some() && on_outline).and_then(|[a, b]| {
-            self.street_facades
-                .iter()
-                .position(|facade| facade.start == a && facade.end == b)
-        });
-        if let Some(index) = photographed {
-            let facade = &self.street_facades[index];
-            let length = (facade.end[0] - facade.start[0]).hypot(facade.end[1] - facade.start[1]);
-            let along = [
-                (facade.end[0] - facade.start[0]) / length,
-                (facade.end[1] - facade.start[1]) / length,
-            ];
-            let wall = &mut mesh.street_walls[index];
-            let first = wall.positions.len() as u32;
-            for &[px, py, pz] in &quad_corners {
-                let across =
-                    ((px - facade.start[0]) * along[0] + (py - facade.start[1]) * along[1]) / length;
-                wall.positions.push(local([px, py, pz], origin));
-                wall.uvs.push([
-                    across as f32,
-                    ((facade.top - pz) / (facade.top - facade.bottom)) as f32,
-                ]);
-                wall.colors.push([1.0; 3]);
-            }
-            wall.triangles.push([first, first + 1, first + 2]);
-            wall.triangles.push([first, first + 2, first + 3]);
-            return true;
-        }
 
         let mut pieces = Vec::new();
         if street_facade && flats {

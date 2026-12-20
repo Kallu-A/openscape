@@ -9,6 +9,8 @@ mod http;
 mod mesh;
 mod outlines;
 mod photo;
+mod prices;
+mod records;
 mod ply;
 mod progress;
 mod range_reader;
@@ -18,7 +20,6 @@ mod roofs;
 mod scene;
 mod solar;
 mod stand_in;
-mod street_photos;
 mod trees;
 
 use building::Building;
@@ -41,6 +42,7 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 type Points = ply::Writer<BufWriter<fs::File>>;
 
 const PHOTO_RESOLUTION: f64 = 0.2;
+const OLD_PHOTO_RESOLUTION: f64 = 0.5;
 const STAND_IN_TERRAIN_CELL: f64 = 1.0;
 const TILE_MARGIN: f64 = 50.0;
 const ONE_PIECE_MAX_RADIUS: f64 = 500.0;
@@ -54,7 +56,9 @@ const SHARE_OVERLAYS: u64 = 4;
 const SHARE_RELIEF: u64 = 20;
 const SHARE_MESH: u64 = 15;
 const SHARE_SOLAR: u64 = 6;
-const SHARE_STREET_PHOTOS: u64 = 10;
+const SHARE_SALES: u64 = 3;
+const SHARE_RECORDS: u64 = 3;
+const SHARE_OLD_PHOTOS: u64 = 8;
 const SHARE_WRITING: u64 = 8;
 const SHARE_LANDSCAPE: u64 = 6;
 
@@ -95,10 +99,10 @@ struct Args {
     /// tinted with their color on the photo, instead of the aerial photo itself
     #[arg(long)]
     roof_textures: bool,
-    /// Dress the street facades with real street-level photos from Panoramax (openly licensed only),
-    /// where some were taken, instead of generated windows; slower, and still experimental
+    /// Also keep the aerial photos of the past (France: 1950-1965, 1965-1980, 1980-1995),
+    /// which the viewer can lay on the scene instead of today's
     #[arg(long)]
-    street_photos: bool,
+    history: bool,
     /// Download everything again instead of reusing what earlier runs kept
     /// (kept in $OPENSCAPE_CACHE, or the user cache folder under openscape)
     #[arg(long)]
@@ -125,7 +129,10 @@ struct Tally {
     waters: usize,
     trees: usize,
     lamps: usize,
-    street_photos: usize,
+    sales: usize,
+    priced: usize,
+    dated: usize,
+    labeled: usize,
     stand_in: bool,
 }
 
@@ -141,7 +148,10 @@ impl Tally {
         self.waters += other.waters;
         self.trees += other.trees;
         self.lamps += other.lamps;
-        self.street_photos += other.street_photos;
+        self.sales += other.sales;
+        self.priced += other.priced;
+        self.dated += other.dated;
+        self.labeled += other.labeled;
         self.stand_in |= other.stand_in;
     }
 }
@@ -175,7 +185,9 @@ fn run(country: &dyn Country, args: &Args) -> Result<()> {
         + SHARE_RELIEF
         + SHARE_MESH
         + SHARE_SOLAR
-        + (if args.street_photos { SHARE_STREET_PHOTOS } else { 0 })
+        + SHARE_SALES
+        + SHARE_RECORDS
+        + (if args.history { SHARE_OLD_PHOTOS } else { 0 })
         + SHARE_WRITING;
     let landscape_share = if args.no_horizon { 0 } else { SHARE_LANDSCAPE };
     let settled = if tiles {
@@ -275,7 +287,7 @@ fn report(
         (args.night, "night"),
         (args.winter, "winter"),
         (args.roof_textures, "roof textures"),
-        (args.street_photos, "street photos"),
+        (args.history, "photos of the past"),
         (args.no_horizon, "no landscape"),
     ]
     .iter()
@@ -325,10 +337,24 @@ fn report(
         ("Downloads", downloads),
         ("Time", progress::duration(took)),
     ];
-    if args.street_photos {
+    if tally.sales > 0 {
         rows.push((
-            "Street photos",
-            format!("{} dressed with Panoramax pictures", counted(tally.street_photos, "facade")),
+            "Prices",
+            format!(
+                "{} on {}",
+                counted(tally.sales, "home sale"),
+                counted(tally.priced, "building")
+            ),
+        ));
+    }
+    if tally.dated + tally.labeled > 0 {
+        rows.push((
+            "Records",
+            format!(
+                "{} with a construction year, {} with an energy label",
+                counted(tally.dated, "building"),
+                tally.labeled
+            ),
         ));
     }
     if !options.is_empty() {
@@ -554,22 +580,27 @@ fn make_part(
         Ok(relief)
     })?;
 
-    let solar = step("solar potential of the roofs", SHARE_SOLAR, || {
-        Ok(solar::measure(&relief, place.latitude, buildings.len()))
+    let prices = step("property sales", SHARE_SALES, || {
+        let sales = or_nothing(country.sales(area), "no property sales");
+        Ok(prices::by_building(&sales, &buildings))
     })?;
-
-    let street_facades = if args.street_photos {
-        step("street photos for the facades", SHARE_STREET_PHOTOS, || {
-            let mut photos = street_photos::fetch(country, place, area).unwrap_or_else(|error| {
-                progress::warn(&format!("no street photos: {error}"));
-                Vec::new()
-            });
-            street_photos::settle(&mut photos, &streets);
-            Ok(street_photos::facades(&buildings, &relief, &photos))
+    let records = step("building records", SHARE_RECORDS, || {
+        let records = or_nothing(country.records(area), "no building records");
+        Ok(records::by_building(&records, &buildings))
+    })?;
+    let old_photos = if args.history {
+        step("aerial photos of the past", SHARE_OLD_PHOTOS, || {
+            Ok(or_nothing(
+                country.old_photos(area, OLD_PHOTO_RESOLUTION),
+                "no aerial photos of the past",
+            ))
         })?
     } else {
         Vec::new()
     };
+    let solar = step("solar potential of the roofs", SHARE_SOLAR, || {
+        Ok(solar::measure(&relief, place.latitude, buildings.len()))
+    })?;
 
     let origin = [place.x, place.y, lowest.unwrap_or(relief.lowest)];
     let mut tally = Tally {
@@ -599,10 +630,7 @@ fn make_part(
             area,
             origin,
             keep,
-            &mesh::Dressing {
-                roof_textures: args.roof_textures,
-                street_facades: &street_facades,
-            },
+            args.roof_textures,
         );
         Ok((colored, mesh))
     })?;
@@ -611,6 +639,13 @@ fn make_part(
     mesh.waters = mesh::water_surfaces(&relief, origin, keep);
     mesh.latitude = place.latitude;
     mesh.longitude = place.longitude;
+    mesh.history = old_photos;
+    mesh.photo_area = [
+        (area.min_x - origin[0]) as f32,
+        (area.min_y - origin[1]) as f32,
+        (area.max_x - origin[0]) as f32,
+        (area.max_y - origin[1]) as f32,
+    ];
     mesh.solar_ideal = solar.ideal as f32;
     mesh.solar = solar
         .samples
@@ -630,22 +665,32 @@ fn make_part(
         .collect();
     for footprint in &mut mesh.footprints {
         footprint.sun = solar.buildings.get(footprint.building).copied().flatten();
+        footprint.price = prices.get(footprint.building).copied().flatten();
+        footprint.facts = records.get(footprint.building).cloned().flatten();
     }
     mesh.provenance = provenance(country);
-    if !street_facades.is_empty() {
-        mesh.provenance.credit.push_str("; street photos: Panoramax contributors, Licence Ouverte or CC-BY");
-    }
     tally.buildings = mesh.footprints.len();
     tally.streets = mesh.streets.len();
     tally.railways = mesh.railways.len();
     tally.waters = mesh.waters.len();
     tally.trees = mesh.crowns.len();
     tally.lamps = mesh.lamp_heads.len();
-    tally.street_photos = mesh
-        .street_walls
+    tally.priced = mesh.footprints.iter().filter(|footprint| footprint.price.is_some()).count();
+    tally.dated = mesh
+        .footprints
         .iter()
-        .filter(|wall| !wall.triangles.is_empty())
+        .filter(|footprint| footprint.facts.as_ref().is_some_and(|facts| facts.built.is_some()))
         .count();
+    tally.labeled = mesh
+        .footprints
+        .iter()
+        .filter(|footprint| footprint.facts.as_ref().is_some_and(|facts| facts.energy.is_some()))
+        .count();
+    tally.sales = mesh
+        .footprints
+        .iter()
+        .filter_map(|footprint| footprint.price.map(|price| price.sales))
+        .sum();
     Ok(Part {
         mesh,
         photo,
@@ -763,7 +808,7 @@ mod tests {
             tiles,
             tile_size: 50.0,
             roof_textures: true,
-            street_photos: false,
+            history: false,
             no_cache: true,
         }
     }
@@ -826,6 +871,20 @@ mod tests {
         assert_eq!(extras["railways"][0]["nature"], "Tramway");
         assert_eq!(extras["water"].as_array().unwrap().len(), 1);
         assert_eq!(extras["latitude"], testland::LATITUDE);
+        assert!(
+            extras["buildings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|building| building["price"]["per_square_meter"] == testland::SOLD_AT)
+        );
+        assert!(
+            extras["buildings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|building| building["record"]["built"] == testland::BUILT_IN && building["record"]["energy"] == "D")
+        );
         assert_eq!(announced_points(&folder.join("scene.ply")), testland_points());
         fs::remove_dir_all(&folder).unwrap();
     }

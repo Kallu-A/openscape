@@ -43,10 +43,28 @@ pub struct Railway {
     pub line: Vec<[f64; 2]>,
 }
 
+pub struct Sale {
+    pub position: [f64; 2],
+    pub price_per_square_meter: f64,
+    pub year: u32,
+}
+
+pub struct Record {
+    pub outline: Vec<Ring>,
+    pub facts: Facts,
+}
+
+#[derive(Clone, Default)]
+pub struct Facts {
+    pub built: Option<u32>,
+    pub energy: Option<char>,
+    pub walls: Option<String>,
+    pub roof: Option<String>,
+}
+
 pub trait Country: Sync {
     fn code(&self) -> &'static str;
     fn coordinates(&self) -> &'static str;
-    fn project(&self, latitude: f64, longitude: f64) -> [f64; 2];
     fn credit(&self) -> &'static str;
     fn locate(&self, address: &str) -> crate::Result<Place>;
     fn lidar(&self, area: &Area) -> crate::Result<Vec<LidarPoint>>;
@@ -57,6 +75,15 @@ pub trait Country: Sync {
     fn vegetation(&self, area: &Area) -> crate::Result<Vec<Vegetation>>;
     fn streets(&self, area: &Area) -> crate::Result<Vec<Street>>;
     fn railways(&self, area: &Area) -> crate::Result<Vec<Railway>>;
+    fn sales(&self, _area: &Area) -> crate::Result<Vec<Sale>> {
+        Ok(Vec::new())
+    }
+    fn old_photos(&self, _area: &Area, _meters_per_pixel: f64) -> crate::Result<Vec<(String, RgbImage)>> {
+        Ok(Vec::new())
+    }
+    fn records(&self, _area: &Area) -> crate::Result<Vec<Record>> {
+        Ok(Vec::new())
+    }
 }
 
 pub fn named(name: &str) -> crate::Result<Box<dyn Country>> {

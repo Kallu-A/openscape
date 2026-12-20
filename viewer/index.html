@@ -36,6 +36,11 @@
   .row input[type=date] { padding: 3px 6px; border: 1px solid #4b5163; border-radius: 6px; background: #1b1e26; color: #eee; font: inherit; color-scheme: dark; }
   .row span { width: 100%; color: #b6bdcc; font-size: 12px; }
   .ramp { width: 100%; height: 10px; border-radius: 5px; background: linear-gradient(90deg, #2c3e9e, #3fa7c9 33%, #7ccf5a 58%, #f2d43b 80%, #e8552f); }
+  .key { display: flex; flex-wrap: wrap; gap: 4px 10px; width: 100%; margin: 2px 0 6px; }
+  .row .key span { width: auto; color: #c9cfdb; font-size: 11px; }
+  .key span::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 4px; border-radius: 2px; background: var(--swatch); vertical-align: -1px; }
+  .key .none { opacity: 0.4; }
+  .ramp.prices { background: linear-gradient(90deg, #3b6fb6, #8cc5e3 25%, #f6e3a1 50%, #f09b54 75%, #c4342d); }
   .ramp-labels { display: flex; justify-content: space-between; width: 100%; color: #8f98ad; font-size: 11px; }
   .row .ramp-labels span { width: auto; color: #8f98ad; font-size: 11px; }
   #welcome { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(8, 10, 16, 0.55); }
@@ -74,6 +79,10 @@
         <button id="measure" title="Click two points to read their distance, how far apart they are across and their difference in height">Measure <kbd>M</kbd></button>
         <button id="flood" title="Raise a sheet of water to the level you pick and see which streets and ground floors it reaches">Flood</button>
         <button id="sun" title="Light the scene for a day and an hour, from the real position of the sun, and see where the shade falls">Sun</button>
+        <button id="past" title="Lay the aerial photos of the past on the ground and the roofs (France, for scenes made with --history)">Time travel</button>
+        <button id="age" title="Color the buildings by when they were built (France: national building database BDNB)">Age</button>
+        <button id="energy" title="Color the buildings by their energy label, from A to G (France: energy audits gathered in the BDNB)">Energy</button>
+        <button id="prices" title="Color the buildings by the median price per square meter of the homes sold in them (France: public sales records of the last years)">Prices</button>
         <button id="solar" title="Color the roofs by the sunlight they get in a year, from their slope, their orientation and the shade of what stands around">Solar</button>
       </div>
       <div id="floodRow" class="row" hidden>
@@ -84,6 +93,19 @@
         <input id="sunDate" type="date" title="Day">
         <input id="sunHour" type="range" min="4" max="22" step="0.25" value="15" title="Hour of the day, local time">
         <span id="sunLabel"></span>
+      </div>
+      <div id="pastRow" class="row" hidden>
+        <div id="eraButtons" class="group"></div>
+        <span id="pastLabel"></span>
+      </div>
+      <div id="factRow" class="row" hidden>
+        <div id="factKey" class="key"></div>
+        <span id="factLabel"></span>
+      </div>
+      <div id="priceRow" class="row" hidden>
+        <div class="ramp prices"></div>
+        <div class="ramp-labels"><span id="priceLow"></span><span id="priceHigh"></span></div>
+        <span id="priceLabel"></span>
       </div>
       <div id="solarRow" class="row" hidden>
         <div class="ramp"></div>
@@ -104,6 +126,7 @@
       <div class="group">
         <button id="link" title="Copy a link that opens on this same view">Copy link</button>
         <button id="shot" title="Save the view as a PNG picture">Screenshot</button>
+        <button id="video" title="Record a 20-second video of the camera flying once around the scene, like a drone, ready to share">Fly-over video</button>
       </div>
     </div>
     <p id="status">No scene yet: drop a .glb or a tiles folder anywhere on the page.</p>
@@ -161,7 +184,7 @@ const ATMOSPHERES = {
 };
 
 const panel = Object.fromEntries(
-  ['file', 'folder', 'address', 'go', 'search', 'sky', 'walk', 'measure', 'landscape', 'haze', 'edge', 'streets', 'rails', 'water', 'flood', 'sun', 'floodRow', 'floodLevel', 'floodLabel', 'sunRow', 'sunDate', 'sunHour', 'sunLabel', 'solar', 'solarRow', 'solarLabel', 'link', 'shot', 'status', 'info', 'tools', 'welcome', 'guide', 'fold', 'content', 'welcomeFile', 'welcomeClose'].map((id) => [id, document.getElementById(id)]),
+  ['file', 'folder', 'address', 'go', 'search', 'sky', 'walk', 'measure', 'landscape', 'haze', 'edge', 'streets', 'rails', 'water', 'flood', 'sun', 'floodRow', 'floodLevel', 'floodLabel', 'sunRow', 'sunDate', 'sunHour', 'sunLabel', 'solar', 'solarRow', 'solarLabel', 'past', 'pastRow', 'eraButtons', 'pastLabel', 'age', 'energy', 'factRow', 'factKey', 'factLabel', 'prices', 'priceRow', 'priceLow', 'priceHigh', 'priceLabel', 'link', 'shot', 'video', 'status', 'info', 'tools', 'welcome', 'guide', 'fold', 'content', 'welcomeFile', 'welcomeClose'].map((id) => [id, document.getElementById(id)]),
 );
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -269,7 +292,11 @@ function reset() {
   streets = [];
   railways = [];
   solarIdeal = null;
-  for (const group of [waterSurfaces, railOverlay, solarOverlay]) {
+  pastScenes.length = 0;
+  eras.clear();
+  eraShown = TODAY;
+  drawEraButtons();
+  for (const group of [waterSurfaces, railOverlay, solarOverlay, priceOverlay, factOverlay]) {
     for (const child of [...group.children]) {
       group.remove(child);
       child.geometry.dispose();
@@ -402,7 +429,7 @@ function showStatus() {
 }
 
 function enableControls() {
-  for (const control of [panel.sky, panel.walk, panel.measure, panel.landscape, panel.haze, panel.edge, panel.streets, panel.rails, panel.water, panel.flood, panel.sun, panel.solar, panel.link, panel.shot, panel.address, panel.go]) control.disabled = false;
+  for (const control of [panel.sky, panel.walk, panel.measure, panel.landscape, panel.haze, panel.edge, panel.streets, panel.rails, panel.water, panel.flood, panel.sun, panel.solar, panel.past, panel.age, panel.energy, panel.prices, panel.link, panel.shot, panel.video, panel.address, panel.go]) control.disabled = false;
   panel.tools.hidden = false;
   showWelcome(false);
 }
@@ -442,6 +469,9 @@ function add(gltf, { landscape = false, rough = false } = {}) {
   streets.push(...(content.userData.streets ?? []));
   addWater(content.userData.water ?? []);
   addSolar(content.userData.solar);
+  addPast(gltf);
+  if (priceOverlay.visible) drawPrices();
+  if (factShown) drawFacts();
   addRailways(content.userData.railways ?? []);
   placeFlood();
   if (sunOn) {
@@ -626,6 +656,53 @@ panel.link.addEventListener('click', async () => {
   } catch {
     panel.status.textContent = `Copy this link: ${link}`;
   }
+});
+const TOUR_SECONDS = 20;
+let tour = null;
+function finishTour() {
+  tour.recorder.stop();
+  camera.position.copy(tour.camera);
+  orbit.target.copy(tour.center);
+  orbit.enabled = true;
+  orbit.update();
+  panel.video.disabled = false;
+  tour = null;
+}
+panel.video.addEventListener('click', () => {
+  if (tour || !world.children.length || walker.isLocked) return;
+  const kind = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find((type) => window.MediaRecorder?.isTypeSupported(type));
+  if (!kind) {
+    panel.status.textContent = 'This browser cannot record a video.';
+    return;
+  }
+  const recorder = new MediaRecorder(renderer.domElement.captureStream(30), { mimeType: kind, videoBitsPerSecond: 8_000_000 });
+  const pieces = [];
+  recorder.ondataavailable = (event) => {
+    if (event.data.size) pieces.push(event.data);
+  };
+  recorder.onstop = () => {
+    const download = document.createElement('a');
+    download.href = URL.createObjectURL(new Blob(pieces, { type: 'video/webm' }));
+    download.download = `${fileName.replace(/\.(glb|tiles)$/, '') || 'openscape'}-fly-over.webm`;
+    download.click();
+    setTimeout(() => URL.revokeObjectURL(download.href), 1000);
+    panel.status.textContent = 'Fly-over video saved.';
+  };
+  const center = orbit.target.clone();
+  const offset = camera.position.clone().sub(center);
+  const radius = Math.max(Math.hypot(offset.x, offset.z), 40);
+  tour = {
+    recorder,
+    center,
+    radius,
+    height: Math.max(offset.y, radius * 0.45),
+    angle: Math.atan2(offset.z, offset.x),
+    camera: camera.position.clone(),
+    start: performance.now(),
+  };
+  orbit.enabled = false;
+  panel.video.disabled = true;
+  recorder.start();
 });
 panel.shot.addEventListener('click', () => {
   renderer.render(scene, camera);
@@ -891,6 +968,208 @@ panel.solar.addEventListener('click', () => {
     : 'This scene has no solar figures: make it again with openscape.';
 });
 
+const TODAY = 'Today';
+let eraShown = TODAY;
+const eras = new Set();
+const pastScenes = [];
+async function addPast(gltf) {
+  const content = gltf.scene;
+  const history = content.userData.history ?? [];
+  const area = content.userData.photo_area;
+  if (!history.length || !area) return;
+  const [west, south, east, north] = area;
+  const grounds = [];
+  content.updateMatrixWorld(true);
+  const toScene = content.matrixWorld.clone().invert();
+  content.traverse((object) => {
+    if (!object.isMesh || object.material?.name !== 'aerial photo') return;
+    const positions = object.geometry.attributes.position;
+    const uvs = new Float32Array(positions.count * 2);
+    const point = new THREE.Vector3();
+    for (let index = 0; index < positions.count; index++) {
+      point.fromBufferAttribute(positions, index).applyMatrix4(object.matrixWorld).applyMatrix4(toScene);
+      uvs[index * 2] = (point.x - west) / (east - west);
+      uvs[index * 2 + 1] = (north + point.z) / (north - south);
+    }
+    object.geometry.setAttribute('uv1', new THREE.BufferAttribute(uvs, 2));
+    object.userData.today = object.material;
+    grounds.push(object);
+  });
+  const pictures = new Map();
+  for (const { era, texture } of history) {
+    try {
+      const map = await gltf.parser.getDependency('texture', texture);
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.channel = 1;
+      map.needsUpdate = true;
+      pictures.set(era, map);
+      eras.add(era);
+    } catch (error) {
+      console.warn(`photo of ${era}`, error);
+    }
+  }
+  for (const ground of grounds) {
+    ground.userData.past = new Map([...pictures].map(([era, map]) => [
+      era,
+      new THREE.MeshBasicMaterial({ map, vertexColors: Boolean(ground.geometry.attributes.color), side: THREE.DoubleSide }),
+    ]));
+  }
+  pastScenes.push(grounds);
+  drawEraButtons();
+  if (eraShown !== TODAY) showEra(eraShown);
+}
+function showEra(era) {
+  eraShown = era;
+  for (const grounds of pastScenes) {
+    for (const ground of grounds) ground.material = ground.userData.past.get(era) ?? ground.userData.today;
+  }
+  for (const button of panel.eraButtons.children) button.classList.toggle('active', button.dataset.era === era);
+  panel.pastLabel.textContent = era === TODAY
+    ? 'Today\'s aerial photo. Pick a period to see the place as the plane saw it then, under today\'s buildings.'
+    : `The aerial photo of ${era} (IGN), on today's relief and buildings.`;
+}
+function drawEraButtons() {
+  panel.eraButtons.replaceChildren();
+  if (!eras.size) {
+    panel.pastLabel.textContent = 'This scene has no photos of the past: make it again with --history (France only).';
+    return;
+  }
+  for (const era of [TODAY, ...[...eras].sort()]) {
+    const button = document.createElement('button');
+    button.textContent = era;
+    button.dataset.era = era;
+    button.classList.toggle('active', era === eraShown);
+    button.addEventListener('click', () => showEra(era));
+    panel.eraButtons.append(button);
+  }
+  showEra(eraShown);
+}
+panel.past.addEventListener('click', () => {
+  const opening = panel.pastRow.hidden;
+  panel.pastRow.hidden = !opening;
+  panel.past.classList.toggle('active', opening);
+  if (!opening) showEra(TODAY);
+  drawEraButtons();
+});
+
+const PRICE_STOPS = [
+  [0, new THREE.Color(0x3b6fb6)],
+  [0.25, new THREE.Color(0x8cc5e3)],
+  [0.5, new THREE.Color(0xf6e3a1)],
+  [0.75, new THREE.Color(0xf09b54)],
+  [1, new THREE.Color(0xc4342d)],
+];
+function priceColor(share) {
+  const clamped = Math.min(1, Math.max(0, share));
+  const upper = Math.max(1, PRICE_STOPS.findIndex(([stop]) => clamped <= stop));
+  const [[low, from], [high, to]] = [PRICE_STOPS[upper - 1], PRICE_STOPS[upper]];
+  return new THREE.Color().lerpColors(from, to, (clamped - low) / (high - low));
+}
+function roofPatch(building, color) {
+  const shape = new THREE.Shape(building.ring.map(([east, north]) => new THREE.Vector2(east, north)));
+  const patch = new THREE.Mesh(
+    new THREE.ShapeGeometry(shape).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, transparent: true, opacity: 0.8, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 }),
+  );
+  patch.position.y = building.top + 0.4;
+  patch.renderOrder = 2;
+  return patch;
+}
+const priceOverlay = new THREE.Group();
+priceOverlay.visible = false;
+scene.add(priceOverlay);
+const euros = (value) => `${(Math.round(value / 100) * 100).toLocaleString('en')} €/m²`;
+function drawPrices() {
+  for (const child of [...priceOverlay.children]) {
+    priceOverlay.remove(child);
+    child.geometry.dispose();
+    child.material.dispose();
+  }
+  const priced = buildings.filter((building) => building.price && building.ring.length >= 3);
+  if (!priced.length) {
+    panel.priceLow.textContent = '';
+    panel.priceHigh.textContent = '';
+    panel.priceLabel.textContent = 'No sales records here: prices come from the French public records (DVF), for France only.';
+    return;
+  }
+  const values = priced.map((building) => building.price.per_square_meter).sort((a, b) => a - b);
+  const low = values[Math.floor(values.length * 0.1)];
+  const high = values[Math.min(values.length - 1, Math.floor(values.length * 0.9))];
+  for (const building of priced) {
+    const share = high > low ? (building.price.per_square_meter - low) / (high - low) : 0.5;
+    priceOverlay.add(roofPatch(building, priceColor(share)));
+  }
+  panel.priceLow.textContent = euros(low);
+  panel.priceHigh.textContent = euros(high);
+  panel.priceLabel.textContent = `Median price per m² of the homes sold in each building, from the public sales records (DVF), on ${priced.length.toLocaleString('en')} buildings. The colors run from the cheapest tenth of the scene to the dearest tenth. Click a building for its figures.`;
+}
+panel.prices.addEventListener('click', () => {
+  priceOverlay.visible = !priceOverlay.visible;
+  panel.prices.classList.toggle('active', priceOverlay.visible);
+  panel.priceRow.hidden = !priceOverlay.visible;
+  if (priceOverlay.visible) drawPrices();
+});
+
+const AGES = [
+  [1850, 'Before 1850', 0x5b3a8c],
+  [1915, '1850-1914', 0x9a62b3],
+  [1946, '1915-1945', 0x3b6fb6],
+  [1975, '1946-1974', 0x4aa3a0],
+  [2001, '1975-2000', 0xe0b84a],
+  [Infinity, 'Since 2001', 0xe0703a],
+];
+const ENERGY_LABELS = [['A', 0x009c6d], ['B', 0x52b153], ['C', 0x78bd76], ['D', 0xf4e70f], ['E', 0xf0b50f], ['F', 0xeb8235], ['G', 0xd7221f]];
+const factOverlay = new THREE.Group();
+scene.add(factOverlay);
+let factShown = null;
+function factClass(building) {
+  if (factShown === 'age') {
+    const year = building.record?.built;
+    const age = year && AGES.find(([before]) => year < before);
+    return age ? { label: age[1], color: age[2] } : null;
+  }
+  const energy = building.record?.energy && ENERGY_LABELS.find(([label]) => label === building.record.energy);
+  return energy ? { label: energy[0], color: energy[1] } : null;
+}
+function drawFacts() {
+  for (const child of [...factOverlay.children]) {
+    factOverlay.remove(child);
+    child.geometry.dispose();
+    child.material.dispose();
+  }
+  const classes = factShown === 'age' ? AGES.map(([, label, color]) => [label, color]) : ENERGY_LABELS;
+  const counts = new Map();
+  for (const building of buildings) {
+    const found = building.ring.length >= 3 && factClass(building);
+    if (!found) continue;
+    counts.set(found.label, (counts.get(found.label) ?? 0) + 1);
+    factOverlay.add(roofPatch(building, new THREE.Color(found.color)));
+  }
+  panel.factKey.replaceChildren(...classes.map(([label, color]) => {
+    const chip = document.createElement('span');
+    chip.textContent = `${label} (${counts.get(label) ?? 0})`;
+    chip.style.setProperty('--swatch', `#${color.toString(16).padStart(6, '0')}`);
+    chip.classList.toggle('none', !counts.get(label));
+    return chip;
+  }));
+  const shown = [...counts.values()].reduce((sum, count) => sum + count, 0);
+  panel.factLabel.textContent = !shown
+    ? 'No building records here: they come from the French national building database (BDNB), for France only.'
+    : factShown === 'age'
+      ? `When each building was built, for ${shown.toLocaleString('en')} buildings of the national building database (BDNB). Click a building for its record.`
+      : `Energy label (DPE) of ${shown.toLocaleString('en')} buildings, from A (thrifty) to G (energy sieve), gathered in the BDNB. Buildings never audited stay uncolored. Click a building for its record.`;
+}
+function showFacts(kind) {
+  factShown = factShown === kind ? null : kind;
+  factOverlay.visible = Boolean(factShown);
+  panel.age.classList.toggle('active', factShown === 'age');
+  panel.energy.classList.toggle('active', factShown === 'energy');
+  panel.factRow.hidden = !factShown;
+  if (factShown) drawFacts();
+}
+panel.age.addEventListener('click', () => showFacts('age'));
+panel.energy.addEventListener('click', () => showFacts('energy'));
+
 const TIME_ZONES = { fr: 'Europe/Paris', ch: 'Europe/Zurich' };
 const SHADOW_REACH = 400;
 renderer.shadowMap.enabled = true;
@@ -1112,6 +1391,22 @@ function describe(building, height) {
     ['Height', building.height != null ? `${building.height.toFixed(1)} m` : '-'],
     ['Roof', building.roof ?? '-'],
   ]);
+  if (building.price) {
+    const [first, last] = building.price.years;
+    showRows([
+      ['Price', `${Math.round(building.price.per_square_meter).toLocaleString('en')} €/m², median`],
+      ['Sales', `${building.price.sales} home${building.price.sales === 1 ? '' : 's'} sold, ${first === last ? first : `${first}-${last}`}`],
+    ]);
+  }
+  if (building.record) {
+    const said = (text) => (text ? text.charAt(0) + text.slice(1).toLowerCase() : '-');
+    showRows([
+      ['Built', building.record.built ?? '-'],
+      ['Energy label', building.record.energy ? `${building.record.energy} (DPE)` : '-'],
+      ['Walls', said(building.record.walls)],
+      ['Roof covering', said(building.record.roof)],
+    ]);
+  }
   if (building.solar && solarIdeal) {
     const share = (value) => `${Math.round(value).toLocaleString('en')} kWh/m² a year (${Math.round((value / solarIdeal) * 100)}%)`;
     showRows([
@@ -1391,6 +1686,17 @@ renderer.setAnimationLoop(() => {
     }
     if (eyeTarget !== null) camera.position.y += (eyeTarget - camera.position.y) * Math.min(1, elapsed * 12);
   } else {
+    if (tour) {
+      const share = (performance.now() - tour.start) / (TOUR_SECONDS * 1000);
+      if (share >= 1) {
+        finishTour();
+      } else {
+        const angle = tour.angle + share * Math.PI * 2;
+        camera.position.set(tour.center.x + Math.cos(angle) * tour.radius, tour.center.y + tour.height, tour.center.z + Math.sin(angle) * tour.radius);
+        camera.lookAt(tour.center);
+        panel.status.textContent = `Recording the fly-over video: ${Math.ceil(TOUR_SECONDS * (1 - share))} s left`;
+      }
+    }
     if (flight) {
       const progress = Math.min(1, (performance.now() - flight.start) / 1200);
       const eased = progress * progress * (3 - 2 * progress);
@@ -1398,7 +1704,7 @@ renderer.setAnimationLoop(() => {
       camera.position.lerpVectors(flight.fromCamera, flight.toCamera, eased);
       if (progress === 1) flight = null;
     }
-    orbit.update();
+    if (!tour) orbit.update();
   }
   sky.position.copy(camera.position);
   renderer.render(scene, camera);

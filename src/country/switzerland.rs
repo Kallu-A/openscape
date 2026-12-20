@@ -35,10 +35,6 @@ impl Country for Switzerland {
         "LV95 (EPSG:2056)"
     }
 
-    fn project(&self, latitude: f64, longitude: f64) -> [f64; 2] {
-        to_lv95(latitude, longitude)
-    }
-
     fn credit(&self) -> &'static str {
         "swisstopo swissSURFACE3D, SWISSIMAGE and swissALTI3D; OpenStreetMap contributors, ODbL"
     }

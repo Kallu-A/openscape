@@ -38,9 +38,6 @@ impl Mesh {
         {
             *color = color.map(|channel| channel * 0.55);
         }
-        for color in self.street_walls.iter_mut().flat_map(|wall| wall.colors.iter_mut()) {
-            *color = color.map(|channel| channel * 0.42);
-        }
         for &first in &self.lamp_heads {
             for color in
                 &mut self.painted_colors[first as usize..(first + LAMP_HEAD_VERTICES) as usize]

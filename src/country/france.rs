@@ -1,5 +1,5 @@
 use super::wms::{Piece, Service};
-use super::{Country, Cover, Place, Railway, Street, Vegetation};
+use super::{Country, Cover, Facts, Place, Railway, Record, Sale, Street, Vegetation};
 use crate::building::{Building, Kind, Material};
 use crate::geometry::Ring;
 use crate::grid::Grid;
@@ -8,6 +8,8 @@ use crate::scene::{self, Area, LidarPoint};
 use image::RgbImage;
 use rayon::prelude::*;
 use serde_json::Value;
+use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const GEOCODER: &str = "https://data.geopf.fr/geocodage/search";
 const WFS: &str = "https://data.geopf.fr/wfs/ows";
@@ -18,6 +20,23 @@ const WMS: Service = Service {
     max_side: 4000,
 };
 const NO_DATA_BELOW: f32 = -1000.0;
+const DVF: &str = "https://files.data.gouv.fr/geo-dvf/latest/csv";
+const SALE_YEARS: u32 = 6;
+const SMALLEST_HOME: f64 = 9.0;
+const CHEAPEST: f64 = 500.0;
+const DEAREST: f64 = 30_000.0;
+const CITIES_IN_ARRONDISSEMENTS: [&str; 3] = ["75056", "69123", "13055"];
+const SECONDS_PER_YEAR: u64 = 31_556_952;
+const BDNB: &str = "https://api.bdnb.io/v1/bdnb/donnees/batiment_groupe_complet/bbox";
+const BDNB_FIELDS: &str = "batiment_groupe_id,annee_construction,classe_bilan_dpe,mat_mur_txt,mat_toit_txt,geom_groupe";
+const BDNB_PAGE: usize = 10;
+const BDNB_PAGES_AT_ONCE: usize = 8;
+const BDNB_MOST_PAGES: usize = 800;
+const ERAS: [(&str, &str); 3] = [
+    ("1950-1965", "ORTHOIMAGERY.ORTHOPHOTOS.1950-1965"),
+    ("1965-1980", "ORTHOIMAGERY.ORTHOPHOTOS.1965-1980"),
+    ("1980-1995", "ORTHOIMAGERY.ORTHOPHOTOS.1980-1995"),
+];
 
 pub struct France;
 
@@ -30,12 +49,8 @@ impl Country for France {
         "Lambert-93 (EPSG:2154)"
     }
 
-    fn project(&self, latitude: f64, longitude: f64) -> [f64; 2] {
-        lambert_93(latitude, longitude)
-    }
-
     fn credit(&self) -> &'static str {
-        "IGN LiDAR HD, RGE ALTI, BD ORTHO and BD TOPO, Licence Ouverte 2.0"
+        "IGN LiDAR HD, RGE ALTI, BD ORTHO and BD TOPO; DGFiP DVF property sales; CSTB BDNB building records; Licence Ouverte 2.0"
     }
 
     fn locate(&self, address: &str) -> crate::Result<Place> {
@@ -148,6 +163,88 @@ impl Country for France {
         )
     }
 
+    fn old_photos(&self, area: &Area, meters_per_pixel: f64) -> crate::Result<Vec<(String, RgbImage)>> {
+        Ok(ERAS
+            .par_iter()
+            .filter_map(|&(era, layer)| {
+                let photo = WMS.photo_as(layer, "image/png", area, meters_per_pixel).ok()?;
+                (!plain(&photo)).then(|| (era.to_string(), photo))
+            })
+            .collect())
+    }
+
+    fn records(&self, area: &Area) -> crate::Result<Vec<Record>> {
+        let [west, south, east, north] = [area.min_x, area.min_y, area.max_x, area.max_y].map(|value| value.round().to_string());
+        let limit = BDNB_PAGE.to_string();
+        let page = |index: usize| -> crate::Result<(usize, Vec<Record>)> {
+            let offset = (index * BDNB_PAGE).to_string();
+            let body: Value = serde_json::from_slice(&get(
+                BDNB,
+                &[
+                    ("xmin", west.as_str()),
+                    ("ymin", south.as_str()),
+                    ("xmax", east.as_str()),
+                    ("ymax", north.as_str()),
+                    ("select", BDNB_FIELDS),
+                    ("order", "batiment_groupe_id"),
+                    ("limit", limit.as_str()),
+                    ("offset", offset.as_str()),
+                ],
+            )?)?;
+            Ok((body.as_array().map_or(0, Vec::len), records_from(&body)))
+        };
+        let mut records = Vec::new();
+        let mut first = 0;
+        while first < BDNB_MOST_PAGES {
+            let pages: Vec<(usize, Vec<Record>)> = (first..first + BDNB_PAGES_AT_ONCE)
+                .into_par_iter()
+                .map(page)
+                .collect::<crate::Result<_>>()?;
+            let full = pages.iter().all(|(rows, _)| *rows == BDNB_PAGE);
+            records.extend(pages.into_iter().flat_map(|(_, found)| found));
+            if !full {
+                break;
+            }
+            first += BDNB_PAGES_AT_ONCE;
+        }
+        Ok(records)
+    }
+
+    fn sales(&self, area: &Area) -> crate::Result<Vec<Sale>> {
+        let code_of = |feature: &Value| feature["properties"]["code_insee"].as_str().map(str::to_string);
+        let mut codes: Vec<String> = features("BDTOPO_V3:arrondissement_municipal", "code_insee", Some(100), area)?
+            .iter()
+            .filter_map(code_of)
+            .collect();
+        codes.extend(
+            features("BDTOPO_V3:commune", "code_insee", Some(100), area)?
+                .iter()
+                .filter_map(code_of)
+                .filter(|code| !CITIES_IN_ARRONDISSEMENTS.contains(&code.as_str())),
+        );
+        codes.sort();
+        codes.dedup();
+        let this_year = (SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs())
+            / SECONDS_PER_YEAR
+            + 1970) as u32;
+        let files: Vec<(String, u32)> = codes
+            .iter()
+            .flat_map(|code| (this_year - SALE_YEARS..=this_year).map(move |year| (code.clone(), year)))
+            .collect();
+        Ok(files
+            .par_iter()
+            .filter_map(|(code, year)| {
+                let department = if code.starts_with("97") { code.get(..3)? } else { code.get(..2)? };
+                let csv = get(&format!("{DVF}/{year}/communes/{department}/{code}.csv"), &[]).ok()?;
+                Some(sales_from(&String::from_utf8_lossy(&csv)))
+            })
+            .flatten()
+            .filter(|sale| area.contains(sale.position[0], sale.position[1]))
+            .collect())
+    }
+
     fn railways(&self, area: &Area) -> crate::Result<Vec<Railway>> {
         let properties = "geometrie,nature,position_par_rapport_au_sol";
         Ok(
@@ -173,6 +270,148 @@ fn lambert_93(latitude: f64, longitude: f64) -> [f64; 2] {
         700_000.0 + radius * gamma.sin(),
         12_655_612.049_876 - radius * gamma.cos(),
     ]
+}
+
+fn plain(photo: &RgbImage) -> bool {
+    let shades: Vec<u8> = photo
+        .pixels()
+        .step_by(97)
+        .map(|pixel| ((pixel[0] as u16 + pixel[1] as u16 + pixel[2] as u16) / 3) as u8)
+        .collect();
+    let lowest = shades.iter().copied().min().unwrap_or(0);
+    let highest = shades.iter().copied().max().unwrap_or(0);
+    highest - lowest < 8
+}
+
+fn records_from(body: &Value) -> Vec<Record> {
+    body.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let known = |field: &str| {
+                row[field]
+                    .as_str()
+                    .filter(|text| !text.is_empty() && *text != "INDETERMINE")
+                    .map(str::to_string)
+            };
+            let facts = Facts {
+                built: row["annee_construction"].as_u64().map(|year| year as u32),
+                energy: row["classe_bilan_dpe"]
+                    .as_str()
+                    .and_then(|class| class.chars().next())
+                    .filter(|class| ('A'..='G').contains(class)),
+                walls: known("mat_mur_txt"),
+                roof: known("mat_toit_txt"),
+            };
+            let empty = facts.built.is_none() && facts.energy.is_none() && facts.walls.is_none() && facts.roof.is_none();
+            let outline = rings(&row["geom_groupe"]);
+            (!empty && !outline.is_empty()).then_some(Record { outline, facts })
+        })
+        .collect()
+}
+
+struct Mutation {
+    sale: bool,
+    commercial: bool,
+    value: Option<f64>,
+    surface: f64,
+    position: Option<[f64; 2]>,
+    year: u32,
+}
+
+fn sales_from(csv: &str) -> Vec<Sale> {
+    let mut lines = csv.lines();
+    let Some(header) = lines.next() else {
+        return Vec::new();
+    };
+    let names = csv_fields(header);
+    let column = |name: &str| names.iter().position(|field| field == name);
+    let (
+        Some(id),
+        Some(date),
+        Some(nature),
+        Some(value),
+        Some(kind),
+        Some(surface),
+        Some(longitude),
+        Some(latitude),
+    ) = (
+        column("id_mutation"),
+        column("date_mutation"),
+        column("nature_mutation"),
+        column("valeur_fonciere"),
+        column("type_local"),
+        column("surface_reelle_bati"),
+        column("longitude"),
+        column("latitude"),
+    )
+    else {
+        return Vec::new();
+    };
+    let mut mutations: HashMap<String, Mutation> = HashMap::new();
+    for line in lines {
+        let row = csv_fields(line);
+        let at = |index: usize| row.get(index).map(String::as_str).unwrap_or_default();
+        let mutation = mutations.entry(at(id).to_string()).or_insert_with(|| Mutation {
+            sale: true,
+            commercial: false,
+            value: None,
+            surface: 0.0,
+            position: None,
+            year: at(date).get(..4).and_then(|year| year.parse().ok()).unwrap_or(0),
+        });
+        if at(nature) != "Vente" {
+            mutation.sale = false;
+        }
+        if let Ok(price) = at(value).parse::<f64>() {
+            mutation.value = Some(price);
+        }
+        if at(kind).starts_with("Local industriel") {
+            mutation.commercial = true;
+        }
+        if matches!(at(kind), "Appartement" | "Maison")
+            && let Ok(home) = at(surface).parse::<f64>()
+        {
+            mutation.surface += home;
+            if mutation.position.is_none()
+                && let (Ok(east), Ok(north)) = (at(longitude).parse::<f64>(), at(latitude).parse::<f64>())
+            {
+                mutation.position = Some(lambert_93(north, east));
+            }
+        }
+    }
+    mutations
+        .into_values()
+        .filter_map(|mutation| {
+            let (value, position) = (mutation.value?, mutation.position?);
+            if !mutation.sale || mutation.commercial || mutation.surface < SMALLEST_HOME {
+                return None;
+            }
+            let price = value / mutation.surface;
+            (CHEAPEST..=DEAREST).contains(&price).then_some(Sale {
+                position,
+                price_per_square_meter: price,
+                year: mutation.year,
+            })
+        })
+        .collect()
+}
+
+fn csv_fields(line: &str) -> Vec<String> {
+    let mut fields = vec![String::new()];
+    let mut quoted = false;
+    for character in line.chars() {
+        match character {
+            '"' => quoted = !quoted,
+            ',' if !quoted => fields.push(String::new()),
+            _ => {
+                if let Some(field) = fields.last_mut() {
+                    field.push(character);
+                }
+            }
+        }
+    }
+    fields
 }
 
 fn place_from(body: &Value, address: &str) -> crate::Result<Place> {
@@ -487,6 +726,47 @@ mod tests {
         });
 
         assert!(street_from(&tunnel).is_none());
+    }
+
+    #[test]
+    fn property_sales_keep_homes_sold_outright_with_their_price_per_square_meter() {
+        let sales = sales_from(include_str!("../../tests/fixtures/dvf/lyon_2e_2024.csv"));
+
+        let mut prices: Vec<f64> = sales.iter().map(|sale| sale.price_per_square_meter).collect();
+        prices.sort_by(f64::total_cmp);
+        assert_eq!(sales.len(), 21);
+        assert!((prices[10] - 5777.0).abs() < 1.0, "median {}", prices[10]);
+        assert!(sales.iter().all(|sale| sale.year == 2024));
+        assert!(sales.iter().all(|sale| {
+            (840_000.0..846_000.0).contains(&sale.position[0])
+                && (6_515_000.0..6_522_000.0).contains(&sale.position[1])
+        }));
+        assert_eq!(csv_fields(r#"a,"b, c",,d"#), ["a", "b, c", "", "d"]);
+    }
+
+    #[test]
+    fn building_records_keep_their_year_energy_label_and_materials_and_drop_the_unknown() {
+        let body: Value = serde_json::from_str(include_str!("../../tests/fixtures/bdnb/lyon_2e.json")).unwrap();
+
+        let records = records_from(&body);
+
+        assert_eq!(records.len(), 9);
+        let first = &records[0].facts;
+        assert_eq!((first.built, first.energy), (Some(1840), Some('G')));
+        assert_eq!((first.walls.as_deref(), first.roof.as_deref()), (Some("PIERRE"), Some("TUILES")));
+        assert!(records.iter().all(|record| record.facts.walls.as_deref() != Some("INDETERMINE")));
+        assert!(records.iter().any(|record| record.outline.len() == 2));
+        let [x, y] = records[0].outline[0][0];
+        assert!((842_200.0..842_500.0).contains(&x) && (6_519_000.0..6_519_400.0).contains(&y));
+    }
+
+    #[test]
+    fn an_old_photo_with_nothing_on_it_is_left_out() {
+        let empty = RgbImage::from_pixel(40, 40, image::Rgb([255, 255, 255]));
+        let streets = RgbImage::from_fn(40, 40, |x, _| image::Rgb([(x * 6) as u8; 3]));
+
+        assert!(plain(&empty));
+        assert!(!plain(&streets));
     }
 
     #[test]

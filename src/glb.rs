@@ -392,13 +392,28 @@ fn up_y([east, north, up]: [f32; 3]) -> [f32; 3] {
     [east, up, -north]
 }
 
+fn within_texture_limit(photo: &RgbImage) -> RgbImage {
+    let (width, height) = photo.dimensions();
+    let largest = width.max(height);
+    if largest <= MAX_TEXTURE {
+        return photo.clone();
+    }
+    let shrink = MAX_TEXTURE as f64 / largest as f64;
+    imageops::resize(
+        photo,
+        ((width as f64 * shrink) as u32).max(1),
+        ((height as f64 * shrink) as u32).max(1),
+        imageops::FilterType::Triangle,
+    )
+}
+
 fn jpeg(image: &RgbImage) -> Result<Vec<u8>, image::ImageError> {
     let mut bytes = Vec::new();
     JpegEncoder::new_with_quality(&mut bytes, PHOTO_QUALITY).encode_image(image)?;
     Ok(bytes)
 }
 
-fn scene_extras(mesh: &Mesh) -> Value {
+fn scene_extras(mesh: &Mesh, eras: &[(String, usize)]) -> Value {
     let centimeters = |value: f32| (value * 100.0).round() / 100.0;
     json!({
         "night": mesh.night,
@@ -409,6 +424,8 @@ fn scene_extras(mesh: &Mesh) -> Value {
         "lowest": mesh.origin[2],
         "latitude": mesh.latitude,
         "longitude": mesh.longitude,
+        "photo_area": mesh.photo_area,
+        "history": eras.iter().map(|(era, texture)| json!({ "era": era, "texture": texture })).collect::<Vec<_>>(),
         "buildings": mesh.footprints.iter().map(|footprint| json!({
             "ring": footprint.ring.iter().map(|&[east, north]| [centimeters(east), centimeters(north)]).collect::<Vec<_>>(),
             "base": centimeters(footprint.base),
@@ -422,6 +439,17 @@ fn scene_extras(mesh: &Mesh) -> Value {
                 "mean": sun.mean.round(),
                 "best": sun.best.round(),
                 "well_placed_area": sun.well_placed_area.round(),
+            })),
+            "price": footprint.price.map(|price| json!({
+                "per_square_meter": price.per_square_meter.round(),
+                "sales": price.sales,
+                "years": [price.first_year, price.last_year],
+            })),
+            "record": footprint.facts.as_ref().map(|facts| json!({
+                "built": facts.built,
+                "energy": facts.energy.map(String::from),
+                "walls": facts.walls,
+                "roof": facts.roof,
             })),
         })).collect::<Vec<_>>(),
         "solar": {
@@ -478,10 +506,17 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
         })
         .collect();
 
-    let street_jpegs: Vec<Result<Vec<u8>, image::ImageError>> =
-        mesh.street_walls.par_iter().map(|wall| jpeg(&wall.image)).collect();
+    let old_jpegs: Vec<Result<Vec<u8>, image::ImageError>> = mesh
+        .history
+        .par_iter()
+        .map(|(_, photo)| jpeg(&within_texture_limit(photo)))
+        .collect();
 
     let mut document = Document::default();
+    let mut eras = Vec::new();
+    for ((era, _), bytes) in mesh.history.iter().zip(old_jpegs) {
+        eras.push((era.clone(), document.texture(&bytes?, "image/jpeg", PHOTO_SAMPLER)));
+    }
     let mut surfaces = Vec::new();
     for (part, bytes) in parts.iter().zip(jpegs) {
         surfaces.push(Surface {
@@ -528,20 +563,6 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
             landscape: false,
         });
     }
-    for (wall, bytes) in mesh.street_walls.iter().zip(street_jpegs) {
-        if wall.triangles.is_empty() {
-            continue;
-        }
-        surfaces.push(Surface {
-            name: "street photo facade".to_string(),
-            positions: &wall.positions,
-            triangles: &wall.triangles,
-            uvs: Some(&wall.uvs),
-            colors: Some(&wall.colors),
-            texture: Some(document.texture(&bytes?, "image/jpeg", PHOTO_SAMPLER)),
-            landscape: false,
-        });
-    }
     for (roof, png) in mesh.roofs.iter().zip(roof_pngs) {
         surfaces.push(Surface {
             name: format!("{} roof", roof.roofing.name()),
@@ -563,7 +584,7 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
     for surface in &surfaces {
         document.add(surface, scale);
     }
-    Ok(document.into_glb(scene_extras(mesh), &mesh.provenance.credit, scale))
+    Ok(document.into_glb(scene_extras(mesh, &eras), &mesh.provenance.credit, scale))
 }
 
 #[cfg(test)]
@@ -605,6 +626,8 @@ mod tests {
                 roof: None,
                 building: 0,
                 sun: None,
+                price: None,
+                facts: None,
             }],
             origin: [842_000.0, 6_519_000.0, 160.0],
             ..Mesh::default()

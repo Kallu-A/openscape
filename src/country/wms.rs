@@ -74,6 +74,17 @@ impl Service {
     }
 
     pub fn photo(&self, layer: &str, area: &Area, meters_per_pixel: f64) -> crate::Result<RgbImage> {
+        self.photo_as(layer, "image/jpeg", area, meters_per_pixel)
+    }
+
+    pub fn photo_as(
+        &self,
+        layer: &str,
+        format: &str,
+        area: &Area,
+        meters_per_pixel: f64,
+    ) -> crate::Result<RgbImage> {
+        let decoding = ImageFormat::from_mime_type(format).unwrap_or(ImageFormat::Jpeg);
         let pixels = |meters: f64, per_pixel: f64| {
             (meters / per_pixel).round().clamp(1.0, MAX_PHOTO_SIDE) as u32
         };
@@ -85,10 +96,10 @@ impl Service {
             .into_par_iter()
             .map(|piece| -> crate::Result<(Piece, RgbImage)> {
                 let bounds = piece.bounds(area.min_x, area.max_y, meters_per_pixel);
-                let jpeg = self.get_map(layer, "image/jpeg", bounds, piece)?;
+                let bytes = self.get_map(layer, format, bounds, piece)?;
                 Ok((
                     piece,
-                    image::load_from_memory_with_format(&jpeg, ImageFormat::Jpeg)?.to_rgb8(),
+                    image::load_from_memory_with_format(&bytes, decoding)?.to_rgb8(),
                 ))
             })
             .collect::<crate::Result<_>>()?;

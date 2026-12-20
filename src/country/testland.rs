@@ -1,4 +1,4 @@
-use super::{Country, Place, Railway, Street, Vegetation};
+use super::{Country, Facts, Place, Railway, Record, Sale, Street, Vegetation};
 use crate::building::{Building, Kind};
 use crate::geometry::Ring;
 use crate::grid::Grid;
@@ -10,6 +10,8 @@ pub struct Testland;
 pub const CENTER: [f64; 2] = [1000.0, 2000.0];
 pub const STREET: &str = "Rue de l'Essai";
 pub const LATITUDE: f64 = 45.75;
+pub const SOLD_AT: f64 = 5000.0;
+pub const BUILT_IN: u32 = 1932;
 const SPACING: f64 = 0.5;
 const TREE: [f64; 2] = [1020.0, 1980.0];
 const POND: ([f64; 2], [f64; 2]) = ([1035.0, 1950.0], [1055.0, 1962.0]);
@@ -81,13 +83,6 @@ impl Country for Testland {
 
     fn coordinates(&self) -> &'static str {
         "Testland grid (meters)"
-    }
-
-    fn project(&self, latitude: f64, longitude: f64) -> [f64; 2] {
-        [
-            CENTER[0] + (longitude - 4.85) * 78_000.0,
-            CENTER[1] + (latitude - LATITUDE) * 111_320.0,
-        ]
     }
 
     fn credit(&self) -> &'static str {
@@ -198,6 +193,35 @@ impl Country for Testland {
                 name: STREET.to_string(),
                 line: vec![west, [1000.0, 2007.0], east],
                 width: Some(8.0),
+            }]
+        } else {
+            Vec::new()
+        })
+    }
+
+    fn sales(&self, area: &Area) -> crate::Result<Vec<Sale>> {
+        let home = [990.0, 1992.5];
+        Ok(if area.contains(home[0], home[1]) {
+            vec![Sale {
+                position: home,
+                price_per_square_meter: SOLD_AT,
+                year: 2024,
+            }]
+        } else {
+            Vec::new()
+        })
+    }
+
+    fn records(&self, area: &Area) -> crate::Result<Vec<Record>> {
+        let home = &BLOCKS[0];
+        Ok(if overlaps(home.low, home.high, area) {
+            vec![Record {
+                outline: vec![square(home.low, home.high)],
+                facts: Facts {
+                    built: Some(BUILT_IN),
+                    energy: Some('D'),
+                    ..Facts::default()
+                },
             }]
         } else {
             Vec::new()
