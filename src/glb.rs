@@ -478,6 +478,9 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
         })
         .collect();
 
+    let street_jpegs: Vec<Result<Vec<u8>, image::ImageError>> =
+        mesh.street_walls.par_iter().map(|wall| jpeg(&wall.image)).collect();
+
     let mut document = Document::default();
     let mut surfaces = Vec::new();
     for (part, bytes) in parts.iter().zip(jpegs) {
@@ -522,6 +525,20 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
             uvs: Some(&facade.uvs),
             colors: Some(&facade.colors),
             texture: Some(document.texture(&png?, "image/png", FACADE_SAMPLER)),
+            landscape: false,
+        });
+    }
+    for (wall, bytes) in mesh.street_walls.iter().zip(street_jpegs) {
+        if wall.triangles.is_empty() {
+            continue;
+        }
+        surfaces.push(Surface {
+            name: "street photo facade".to_string(),
+            positions: &wall.positions,
+            triangles: &wall.triangles,
+            uvs: Some(&wall.uvs),
+            colors: Some(&wall.colors),
+            texture: Some(document.texture(&bytes?, "image/jpeg", PHOTO_SAMPLER)),
             landscape: false,
         });
     }

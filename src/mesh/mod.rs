@@ -19,6 +19,7 @@ use crate::photo::photo_color;
 use crate::relief::{Relief, median};
 use crate::roofing::{self, Roofing};
 use crate::solar::RoofSun;
+use crate::street_photos::PhotoFacade;
 use crate::scene::Area;
 use crate::trees;
 use image::RgbImage;
@@ -36,6 +37,7 @@ pub struct Mesh {
     pub painted_triangles: Vec<[u32; 3]>,
     pub facades: Vec<FacadeSurface>,
     pub roofs: Vec<roof_covers::RoofSurface>,
+    pub street_walls: Vec<StreetWall>,
     pub footprints: Vec<Footprint>,
     pub lamps: Vec<[f32; 3]>,
     pub lamp_heads: Vec<u32>,
@@ -89,6 +91,20 @@ pub struct Horizon {
     pub triangles: Vec<[u32; 3]>,
 }
 
+pub struct StreetWall {
+    pub image: RgbImage,
+    pub positions: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub colors: Vec<[f32; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+#[derive(Default)]
+pub struct Dressing<'a> {
+    pub roof_textures: bool,
+    pub street_facades: &'a [PhotoFacade],
+}
+
 pub struct FacadeSurface {
     pub look: Look,
     pub positions: Vec<[f32; 3]>,
@@ -107,7 +123,7 @@ pub fn build(
     area: &Area,
     origin: [f64; 3],
     keep: &Area,
-    roof_textures: bool,
+    dressing: &Dressing,
 ) -> Mesh {
     let surface = &relief.surface;
     let columns = surface.columns();
@@ -232,7 +248,19 @@ pub fn build(
         origin,
         ..Mesh::default()
     };
+    mesh.street_walls = dressing
+        .street_facades
+        .iter()
+        .map(|facade| StreetWall {
+            image: facade.image.clone(),
+            positions: Vec::new(),
+            uvs: Vec::new(),
+            colors: Vec::new(),
+            triangles: Vec::new(),
+        })
+        .collect();
     let walls = Walls {
+        street_facades: dressing.street_facades,
         relief,
         outlines: &outlines,
         styles: &styles,
@@ -256,7 +284,7 @@ pub fn build(
             let half = surface.cell_size() / 2.0;
             let [x, y, _] = corners[quad[0]];
             let building = relief.buildings.at(x + half, y + half);
-            let covering = (roof_textures && !building.is_nan())
+            let covering = (dressing.roof_textures && !building.is_nan())
                 .then(|| roofings.get(building as usize).copied().flatten())
                 .flatten();
             match covering {
@@ -374,7 +402,7 @@ mod tests {
             &area,
             [0.0, 0.0, relief.lowest],
             &Area::EVERYWHERE,
-            false,
+            &Dressing::default(),
         );
 
         assert!(!walls(&mesh).is_empty());
@@ -437,7 +465,7 @@ mod tests {
             &area,
             [0.0, 0.0, relief.lowest],
             &Area::EVERYWHERE,
-            false,
+            &Dressing::default(),
         );
 
         let heights = |openings: Openings| -> Vec<f32> {
@@ -493,7 +521,7 @@ mod tests {
             &area,
             [0.0, 0.0, relief.lowest],
             &Area::EVERYWHERE,
-            false,
+            &Dressing::default(),
         );
 
         assert!(!walls(&mesh).is_empty());
@@ -560,7 +588,7 @@ mod tests {
             &area,
             [0.0, 0.0, relief.lowest],
             &Area::EVERYWHERE,
-            false,
+            &Dressing::default(),
         );
 
         let heights = |openings: Openings| -> Vec<f32> {
@@ -625,7 +653,7 @@ mod tests {
             &area,
             [0.0, 0.0, relief.lowest],
             &Area::EVERYWHERE,
-            false,
+            &Dressing::default(),
         );
 
         let heights = |openings: Openings| -> Vec<f32> {
@@ -665,7 +693,7 @@ mod tests {
             &area,
             [0.0, 0.0, relief.lowest],
             &Area::EVERYWHERE,
-            false,
+            &Dressing::default(),
         );
 
         let area_drawn: f32 = mesh
@@ -729,7 +757,7 @@ mod tests {
             &area,
             [0.0, 0.0, relief.lowest],
             &Area::EVERYWHERE,
-            false,
+            &Dressing::default(),
         );
 
         assert!(
@@ -782,7 +810,9 @@ mod tests {
         }];
         let relief = Relief::measure(&points, &photo, &buildings, &area);
         let origin = [0.0, 0.0, relief.lowest];
-        let built = |keep: &Area| build(&relief, &photo, &buildings, &area, origin, keep, false);
+        let built = |keep: &Area| {
+            build(&relief, &photo, &buildings, &area, origin, keep, &Dressing::default())
+        };
         let ground = |mesh: &Mesh| -> f64 {
             mesh.ground_triangles
                 .iter()
@@ -856,7 +886,10 @@ mod tests {
                 &area,
                 [0.0, 0.0, relief.lowest],
                 &Area::EVERYWHERE,
-                roof_textures,
+                &Dressing {
+                    roof_textures,
+                    ..Dressing::default()
+                },
             )
         };
 

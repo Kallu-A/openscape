@@ -30,6 +30,10 @@ impl Country for France {
         "Lambert-93 (EPSG:2154)"
     }
 
+    fn project(&self, latitude: f64, longitude: f64) -> [f64; 2] {
+        lambert_93(latitude, longitude)
+    }
+
     fn credit(&self) -> &'static str {
         "IGN LiDAR HD, RGE ALTI, BD ORTHO and BD TOPO, Licence Ouverte 2.0"
     }
@@ -153,6 +157,22 @@ impl Country for France {
                 .collect(),
         )
     }
+}
+
+fn lambert_93(latitude: f64, longitude: f64) -> [f64; 2] {
+    let e = 0.081_819_191_042_815_8;
+    let n = 0.725_607_765_053_267;
+    let c = 11_754_255.426_096;
+    let phi = latitude.to_radians();
+    let isometric = ((std::f64::consts::FRAC_PI_4 + phi / 2.0).tan()
+        * ((1.0 - e * phi.sin()) / (1.0 + e * phi.sin())).powf(e / 2.0))
+    .ln();
+    let radius = c * (-n * isometric).exp();
+    let gamma = n * (longitude - 3.0).to_radians();
+    [
+        700_000.0 + radius * gamma.sin(),
+        12_655_612.049_876 - radius * gamma.cos(),
+    ]
 }
 
 fn place_from(body: &Value, address: &str) -> crate::Result<Place> {
@@ -368,6 +388,8 @@ mod tests {
         assert_eq!(place.label, "Place Bellecour 69002 Lyon");
         assert_eq!([place.x, place.y], [842_369.38, 6_519_206.21]);
         assert_eq!([place.latitude, place.longitude], [45.757_597, 4.831_662]);
+        let [x, y] = lambert_93(place.latitude, place.longitude);
+        assert!((x - place.x).abs() < 0.05 && (y - place.y).abs() < 0.05, "{x}, {y}");
     }
 
     #[test]

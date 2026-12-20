@@ -46,6 +46,7 @@ pub struct Railway {
 pub trait Country: Sync {
     fn code(&self) -> &'static str;
     fn coordinates(&self) -> &'static str;
+    fn project(&self, latitude: f64, longitude: f64) -> [f64; 2];
     fn credit(&self) -> &'static str;
     fn locate(&self, address: &str) -> crate::Result<Place>;
     fn lidar(&self, area: &Area) -> crate::Result<Vec<LidarPoint>>;

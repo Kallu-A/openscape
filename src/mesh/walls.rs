@@ -1,11 +1,16 @@
 use super::{FacadeSurface, Mesh, local};
+use crate::street_photos::PhotoFacade;
 use crate::building::Material;
 use crate::facades::{Look, Openings, Style};
 use crate::outlines::Outlines;
 use crate::photo::sunlight;
 use crate::relief::Relief;
 
+const CORNICE: f64 = 0.5;
+const NARROWEST_WINDOWED_WALL: f64 = 1.8;
+
 pub(super) struct Walls<'a> {
+    pub(super) street_facades: &'a [PhotoFacade],
     pub(super) relief: &'a Relief,
     pub(super) outlines: &'a Outlines,
     pub(super) styles: &'a [Style],
@@ -48,20 +53,30 @@ impl Walls<'_> {
             .map(|index| self.bases[index])
             .filter(|base| base.is_finite())
             .unwrap_or_else(|| relief.ground.at(middle[0], middle[1]));
-        let (start, along, facing) = match self.outlines.edge_near([middle[0], middle[1]]) {
-            Some([a, b]) if (b[0] - a[0]).hypot(b[1] - a[1]) > 0.0 => {
-                let length = (b[0] - a[0]).hypot(b[1] - a[1]);
-                let along = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
-                let away_from_roof = (middle[0] - x) * along[1] - (middle[1] - y) * along[0];
-                let side = if away_from_roof < 0.0 { -1.0 } else { 1.0 };
-                (a, along, Some([side * along[1], -side * along[0]]))
-            }
-            _ => (
-                [0.0, 0.0],
-                facing.map_or([1.0, 0.0], |[east, north]| [-north, east]),
-                facing,
-            ),
-        };
+        let edge = self.outlines.edge_near([middle[0], middle[1]]);
+        let (start, along, facing, bay_width, narrow) =
+            match edge {
+                Some([a, b]) if (b[0] - a[0]).hypot(b[1] - a[1]) > 0.0 => {
+                    let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+                    let along = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+                    let away_from_roof = (middle[0] - x) * along[1] - (middle[1] - y) * along[0];
+                    let side = if away_from_roof < 0.0 { -1.0 } else { 1.0 };
+                    (
+                        a,
+                        along,
+                        Some([side * along[1], -side * along[0]]),
+                        fitted_bay(length, style.bay_width),
+                        length < NARROWEST_WINDOWED_WALL,
+                    )
+                }
+                _ => (
+                    [0.0, 0.0],
+                    facing.map_or([1.0, 0.0], |[east, north]| [-north, east]),
+                    facing,
+                    style.bay_width,
+                    false,
+                ),
+            };
         let color = relief
             .facade_at(x, y)
             .map(|channel| channel * sunlight(facing) * style.tint);
@@ -81,6 +96,35 @@ impl Walls<'_> {
             .distance([middle[0], middle[1]])
             .is_some_and(|distance| distance < 0.6);
         let flats = style.look.openings == Openings::Windows;
+
+        let photographed = edge.filter(|_| building.is_some() && on_outline).and_then(|[a, b]| {
+            self.street_facades
+                .iter()
+                .position(|facade| facade.start == a && facade.end == b)
+        });
+        if let Some(index) = photographed {
+            let facade = &self.street_facades[index];
+            let length = (facade.end[0] - facade.start[0]).hypot(facade.end[1] - facade.start[1]);
+            let along = [
+                (facade.end[0] - facade.start[0]) / length,
+                (facade.end[1] - facade.start[1]) / length,
+            ];
+            let wall = &mut mesh.street_walls[index];
+            let first = wall.positions.len() as u32;
+            for &[px, py, pz] in &quad_corners {
+                let across =
+                    ((px - facade.start[0]) * along[0] + (py - facade.start[1]) * along[1]) / length;
+                wall.positions.push(local([px, py, pz], origin));
+                wall.uvs.push([
+                    across as f32,
+                    ((facade.top - pz) / (facade.top - facade.bottom)) as f32,
+                ]);
+                wall.colors.push([1.0; 3]);
+            }
+            wall.triangles.push([first, first + 1, first + 2]);
+            wall.triangles.push([first, first + 2, first + 3]);
+            return true;
+        }
 
         let mut pieces = Vec::new();
         if street_facade && flats {
@@ -102,8 +146,15 @@ impl Walls<'_> {
             } else {
                 top
             };
-            if roof_line - 0.5 > ground_floor {
-                let (floors, rest) = split_at_height(&above, roof_line - 0.5);
+            let whole_floors = ((roof_line - ground_floor) / style.floor_height).floor();
+            let last_floor = ground_floor + whole_floors * style.floor_height;
+            let band_from = if roof_line - last_floor >= CORNICE {
+                last_floor
+            } else {
+                roof_line - CORNICE
+            };
+            if band_from > ground_floor + 0.01 {
+                let (floors, rest) = split_at_height(&above, band_from);
                 let (band, roof) = split_at_height(&rest, roof_line);
                 pieces.push(Piece {
                     look: style.look,
@@ -125,9 +176,9 @@ impl Walls<'_> {
                 });
             } else {
                 pieces.push(Piece {
-                    look: style.look,
+                    look: Look::plain(Openings::Blind, Material::Render),
                     polygon: above,
-                    color,
+                    color: cornice,
                     bottom: base,
                 });
             }
@@ -172,6 +223,15 @@ impl Walls<'_> {
             if polygon.len() < 3 || span < 0.01 {
                 continue;
             }
+            let windowed = matches!(
+                look.openings,
+                Openings::Windows | Openings::Shopfront | Openings::Entrance | Openings::Lancets
+            );
+            let look = if narrow && windowed {
+                look.with_openings(Openings::Blind)
+            } else {
+                look
+            };
             let (bays, floors) = look.openings.tile();
             let facade = facade_surface(&mut mesh.facades, look);
             let first = facade.positions.len() as u32;
@@ -180,7 +240,7 @@ impl Walls<'_> {
                 let across = (px - start[0]) * along[0] + (py - start[1]) * along[1];
                 facade.positions.push(local([px, py, pz], origin));
                 facade.uvs.push([
-                    (across / (style.bay_width * bays as f64)) as f32,
+                    (across / (bay_width * bays as f64)) as f32,
                     (-(pz - bottom) / (style.floor_height * floors as f64)) as f32,
                 ]);
                 facade.colors.push(
@@ -195,6 +255,10 @@ impl Walls<'_> {
         }
         true
     }
+}
+
+fn fitted_bay(wall: f64, usual: f64) -> f64 {
+    wall / (wall / usual).round().max(1.0)
 }
 
 fn facade_surface(facades: &mut Vec<FacadeSurface>, look: Look) -> &mut FacadeSurface {
@@ -239,4 +303,18 @@ fn split_at_height(polygon: &[[f64; 3]], level: f64) -> (Vec<[f64; 3]>, Vec<[f64
         }
     }
     (below, above)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wall_gets_a_whole_number_of_bays_close_to_the_usual_width() {
+        assert_eq!(fitted_bay(12.0, 3.0), 3.0);
+        assert!((fitted_bay(13.0, 3.0) - 3.25).abs() < 1e-9);
+        assert!((fitted_bay(2.0, 3.0) - 2.0).abs() < 1e-9);
+        let bays = 13.0 / fitted_bay(13.0, 3.0);
+        assert!((bays - bays.round()).abs() < 1e-9);
+    }
 }

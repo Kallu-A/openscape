@@ -83,6 +83,13 @@ impl Country for Testland {
         "Testland grid (meters)"
     }
 
+    fn project(&self, latitude: f64, longitude: f64) -> [f64; 2] {
+        [
+            CENTER[0] + (longitude - 4.85) * 78_000.0,
+            CENTER[1] + (latitude - LATITUDE) * 111_320.0,
+        ]
+    }
+
     fn credit(&self) -> &'static str {
         "Testland open data"
     }

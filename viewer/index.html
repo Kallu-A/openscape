@@ -96,7 +96,7 @@
         <button id="streets" class="toggle" title="Lay the street names on the roadway (click a street for its name either way)">Street names</button>
         <button id="rails" class="toggle active" title="Tram and train lines, drawn on the ground as a track; click one to see what it is">Tram &amp; train</button>
         <button id="water" class="toggle active" title="Rippling water that mirrors the sky, over rivers and ponds">Water</button>
-        <button id="edge" class="toggle active" title="A light-blue line where the detailed scene ends and the landscape begins">Detail edge</button>
+        <button id="edge" class="toggle" title="A light-blue line where the detailed scene ends and the landscape begins">Detail edge</button>
         <button id="haze" class="toggle" title="Blur the far edge of the landscape into the sky">Haze</button>
         <button id="sky" title="Switch between the day and the night sky">Night sky</button>
       </div>
@@ -219,7 +219,7 @@ const EMPTY_INFO = { origin: null, country: null, night: false, winter: false, l
 let info = { ...EMPTY_INFO };
 let hasHorizon = false;
 let haze = false;
-let edgeShown = true;
+let edgeShown = false;
 let landscapeShown = true;
 let streetsShown = false;
 const LANDSCAPE_TINT = new THREE.Color(0.78, 0.84, 0.95);

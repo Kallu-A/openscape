@@ -18,6 +18,7 @@ mod roofs;
 mod scene;
 mod solar;
 mod stand_in;
+mod street_photos;
 mod trees;
 
 use building::Building;
@@ -53,6 +54,7 @@ const SHARE_OVERLAYS: u64 = 4;
 const SHARE_RELIEF: u64 = 20;
 const SHARE_MESH: u64 = 15;
 const SHARE_SOLAR: u64 = 6;
+const SHARE_STREET_PHOTOS: u64 = 10;
 const SHARE_WRITING: u64 = 8;
 const SHARE_LANDSCAPE: u64 = 6;
 
@@ -93,6 +95,10 @@ struct Args {
     /// tinted with their color on the photo, instead of the aerial photo itself
     #[arg(long)]
     roof_textures: bool,
+    /// Dress the street facades with real street-level photos from Panoramax (openly licensed only),
+    /// where some were taken, instead of generated windows; slower, and still experimental
+    #[arg(long)]
+    street_photos: bool,
     /// Download everything again instead of reusing what earlier runs kept
     /// (kept in $OPENSCAPE_CACHE, or the user cache folder under openscape)
     #[arg(long)]
@@ -167,6 +173,7 @@ fn run(country: &dyn Country, args: &Args) -> Result<()> {
         + SHARE_RELIEF
         + SHARE_MESH
         + SHARE_SOLAR
+        + (if args.street_photos { SHARE_STREET_PHOTOS } else { 0 })
         + SHARE_WRITING;
     let landscape_share = if args.no_horizon { 0 } else { SHARE_LANDSCAPE };
     let settled = if tiles {
@@ -266,6 +273,7 @@ fn report(
         (args.night, "night"),
         (args.winter, "winter"),
         (args.roof_textures, "roof textures"),
+        (args.street_photos, "street photos"),
         (args.no_horizon, "no landscape"),
     ]
     .iter()
@@ -542,6 +550,18 @@ fn make_part(
         Ok(solar::measure(&relief, place.latitude, buildings.len()))
     })?;
 
+    let street_facades = if args.street_photos {
+        step("street photos for the facades", SHARE_STREET_PHOTOS, || {
+            let photos = street_photos::fetch(country, place, area).unwrap_or_else(|error| {
+                progress::warn(&format!("no street photos: {error}"));
+                Vec::new()
+            });
+            Ok(street_photos::facades(&buildings, &relief, &photos))
+        })?
+    } else {
+        Vec::new()
+    };
+
     let origin = [place.x, place.y, lowest.unwrap_or(relief.lowest)];
     let mut tally = Tally {
         stand_in,
@@ -570,7 +590,10 @@ fn make_part(
             area,
             origin,
             keep,
-            args.roof_textures,
+            &mesh::Dressing {
+                roof_textures: args.roof_textures,
+                street_facades: &street_facades,
+            },
         );
         Ok((colored, mesh))
     })?;
@@ -600,6 +623,9 @@ fn make_part(
         footprint.sun = solar.buildings.get(footprint.building).copied().flatten();
     }
     mesh.provenance = provenance(country);
+    if !street_facades.is_empty() {
+        mesh.provenance.credit.push_str("; street photos: Panoramax contributors, Licence Ouverte or CC-BY");
+    }
     tally.buildings = mesh.footprints.len();
     tally.streets = mesh.streets.len();
     tally.railways = mesh.railways.len();
@@ -723,6 +749,7 @@ mod tests {
             tiles,
             tile_size: 50.0,
             roof_textures: true,
+            street_photos: false,
             no_cache: true,
         }
     }
