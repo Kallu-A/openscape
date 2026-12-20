@@ -166,7 +166,12 @@ fn run(country: &dyn Country, args: &Args) -> Result<()> {
         + SHARE_MESH
         + SHARE_WRITING;
     let landscape_share = if args.no_horizon { 0 } else { SHARE_LANDSCAPE };
-    progress::plan(SHARE_ADDRESS + parts * per_part + landscape_share);
+    let settled = if tiles {
+        SHARE_ADDRESS + per_part
+    } else {
+        SHARE_ADDRESS + SHARE_BUILDINGS + SHARE_LIDAR
+    };
+    progress::plan(SHARE_ADDRESS + parts * per_part + landscape_share, settled);
     let place = step("finding the address", SHARE_ADDRESS, || {
         country.locate(&args.address)
     })?;

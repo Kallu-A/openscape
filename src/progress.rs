@@ -1,5 +1,6 @@
 use console::style;
-use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
+use indicatif::{MultiProgress, ProgressBar, ProgressState, ProgressStyle};
+use std::fmt::Write;
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -76,13 +77,16 @@ pub fn fail(error: &str) {
     }
 }
 
-pub fn plan(total: u64) {
+pub fn plan(total: u64, settled: u64) {
     let bar = bars().add(ProgressBar::new(total.max(1)));
     bar.set_style(
         ProgressStyle::with_template(
-            "  {spinner:.cyan} [{bar:30.cyan/blue}] {percent:>3}%  {msg}  {elapsed} so far, about {eta} left",
+            "  {spinner:.cyan} [{bar:30.cyan/blue}] {percent:>3}%  {msg}  {elapsed} so far{left}",
         )
         .expect("a valid template")
+        .with_key("left", move |state: &ProgressState, out: &mut dyn Write| {
+            let _ = out.write_str(&time_left(state.pos(), state.len().unwrap_or(0), settled, state.elapsed()));
+        })
         .tick_chars(TICKS)
         .progress_chars("=> "),
     );
@@ -93,6 +97,14 @@ pub fn plan(total: u64) {
         previous.finish_and_clear();
         bars().remove(&previous);
     }
+}
+
+fn time_left(done: u64, total: u64, settled: u64, elapsed: Duration) -> String {
+    if done < settled.max(1) || done >= total {
+        return ", working out the time left".to_string();
+    }
+    let left = elapsed.mul_f64((total - done) as f64 / done as f64);
+    format!(", about {} left", duration(left))
 }
 
 pub fn finish_plan() {
@@ -224,5 +236,16 @@ mod tests {
         assert_eq!(duration(Duration::from_millis(12_340)), "12.3 s");
         assert_eq!(duration(Duration::from_secs(102)), "1 min 42 s");
         assert_eq!(megabytes(38_200_000), "38.2 MB");
+    }
+
+    #[test]
+    fn the_time_left_waits_for_a_first_heavy_step_then_follows_the_average_pace() {
+        let elapsed = Duration::from_secs(40);
+
+        assert_eq!(
+            time_left(4, 100, 34, elapsed),
+            ", working out the time left"
+        );
+        assert_eq!(time_left(40, 100, 34, elapsed), ", about 1 min 00 s left");
     }
 }
