@@ -893,11 +893,11 @@ mod tests {
 
         let glb = glb_json(&folder.join("scene.glb"));
         assert_eq!(buildings_in(&glb), testland::building_count());
-        let nodes: Vec<&str> = glb["nodes"]
+        let nodes: Vec<&str> = glb["scenes"][0]["nodes"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|node| node["name"].as_str().unwrap())
+            .map(|node| glb["nodes"][node.as_u64().unwrap() as usize]["name"].as_str().unwrap())
             .collect();
         assert_eq!(nodes, ["scene", "landscape"]);
         assert_eq!(glb["asset"]["copyright"], "Testland open data");

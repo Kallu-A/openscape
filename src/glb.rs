@@ -230,6 +230,14 @@ impl Document {
     }
 
     fn add(&mut self, surface: &Surface, scale: f32) {
+        let uv_range = surface.uvs.map(|uvs| {
+            let (low, high) = surface.triangles.iter().flatten().map(|&vertex| uvs[vertex as usize]).fold(
+                ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]),
+                |(low, high), uv| ([low[0].min(uv[0]), low[1].min(uv[1])], [high[0].max(uv[0]), high[1].max(uv[1])]),
+            );
+            (low, [0, 1].map(|k| (high[k] - low[k]).max(1e-6)))
+        });
+        let mut shared_material = None;
         for chunk in chunks(surface.triangles) {
             let count = chunk.vertices.len();
             let quantized: Vec<[i16; 3]> = chunk
@@ -248,6 +256,23 @@ impl Document {
                             [0, 1, 2].map(|k| max[k].max(position[k])),
                         )
                     });
+            let triangles: Vec<[u16; 3]> = chunk
+                .triangles
+                .iter()
+                .copied()
+                .filter(|triangle| {
+                    let [a, b, c] = triangle.map(|corner| quantized[corner as usize].map(i64::from));
+                    let (ab, ac) = ([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k]));
+                    [
+                        ab[1] * ac[2] - ab[2] * ac[1],
+                        ab[2] * ac[0] - ab[0] * ac[2],
+                        ab[0] * ac[1] - ab[1] * ac[0],
+                    ] != [0, 0, 0]
+                })
+                .collect();
+            if triangles.is_empty() {
+                continue;
+            }
             let bytes: Vec<u8> = quantized
                 .iter()
                 .flat_map(|position| {
@@ -264,16 +289,9 @@ impl Document {
             let mut attributes = json!({ "POSITION": position });
 
             let mut base_color = None;
-            if let Some(uvs) = surface.uvs {
+            if let (Some(uvs), Some((low, span))) = (surface.uvs, uv_range) {
                 let chunk_uvs: Vec<[f32; 2]> =
                     chunk.vertices.iter().map(|&vertex| uvs[vertex]).collect();
-                let low = chunk_uvs.iter().fold([f32::INFINITY; 2], |low, uv| {
-                    [low[0].min(uv[0]), low[1].min(uv[1])]
-                });
-                let high = chunk_uvs.iter().fold([f32::NEG_INFINITY; 2], |high, uv| {
-                    [high[0].max(uv[0]), high[1].max(uv[1])]
-                });
-                let span = [0, 1].map(|k| (high[k] - low[k]).max(1e-6));
                 let bytes: Vec<u8> = chunk_uvs
                     .iter()
                     .flat_map(|uv| {
@@ -305,28 +323,29 @@ impl Document {
                     "bufferView": view, "componentType": UNSIGNED_BYTE, "normalized": true, "count": count, "type": "VEC3",
                 })));
             }
-            let bytes: Vec<u8> = chunk
-                .triangles
+            let bytes: Vec<u8> = triangles
                 .iter()
                 .flatten()
                 .flat_map(|index| index.to_le_bytes())
                 .collect();
             let view = self.view(&bytes, Some(ELEMENT_ARRAY_BUFFER), None);
             let indices = self.accessor(json!({
-                "bufferView": view, "componentType": UNSIGNED_SHORT, "count": chunk.triangles.len() * 3, "type": "SCALAR",
+                "bufferView": view, "componentType": UNSIGNED_SHORT, "count": triangles.len() * 3, "type": "SCALAR",
             }));
 
-            let mut appearance = json!({ "metallicFactor": 0, "roughnessFactor": 1 });
-            if let Some(base_color) = base_color {
-                appearance["baseColorTexture"] = base_color;
-            }
-            self.materials.push(json!({
-                "name": surface.name,
-                "pbrMetallicRoughness": appearance,
-                "doubleSided": true,
-                "extensions": { "KHR_materials_unlit": {} },
-            }));
-            let material = self.materials.len() - 1;
+            let material = *shared_material.get_or_insert_with(|| {
+                let mut appearance = json!({ "metallicFactor": 0, "roughnessFactor": 1 });
+                if let Some(base_color) = base_color {
+                    appearance["baseColorTexture"] = base_color;
+                }
+                self.materials.push(json!({
+                    "name": surface.name,
+                    "pbrMetallicRoughness": appearance,
+                    "doubleSided": true,
+                    "extensions": { "KHR_materials_unlit": {} },
+                }));
+                self.materials.len() - 1
+            });
             let primitive =
                 json!({ "attributes": attributes, "indices": indices, "material": material });
             if surface.landscape {
@@ -342,19 +361,26 @@ impl Document {
             self.bin.push(0);
         }
         let mut meshes = Vec::new();
-        let mut nodes = Vec::new();
         for (name, primitives) in [("scene", &self.primitives), ("landscape", &self.landscape)] {
             if !primitives.is_empty() {
                 meshes.push(json!({ "name": name, "primitives": primitives }));
-                nodes.push(json!({ "mesh": meshes.len() - 1, "name": name, "scale": [scale, scale, scale] }));
             }
         }
+        let holders = meshes.len();
+        let mut nodes: Vec<Value> = meshes
+            .iter()
+            .enumerate()
+            .map(|(index, mesh)| json!({ "name": mesh["name"], "children": [holders + index] }))
+            .collect();
+        nodes.extend(meshes.iter().enumerate().map(|(index, mesh)| {
+            json!({ "name": format!("{} mesh", mesh["name"].as_str().unwrap_or_default()), "mesh": index, "scale": [scale, scale, scale] })
+        }));
         let document = json!({
             "asset": { "version": "2.0", "generator": "openscape", "copyright": credit },
             "extensionsUsed": ["KHR_materials_unlit", "KHR_mesh_quantization", "KHR_texture_transform"],
             "extensionsRequired": ["KHR_mesh_quantization", "KHR_texture_transform"],
             "scene": 0,
-            "scenes": [{ "nodes": (0..nodes.len()).collect::<Vec<_>>(), "extras": extras }],
+            "scenes": [{ "nodes": (0..holders).collect::<Vec<_>>(), "extras": extras }],
             "nodes": nodes,
             "meshes": meshes,
             "materials": self.materials,
@@ -688,13 +714,14 @@ mod tests {
 
         let json = json_of(&glb_bytes(&mesh, &photo).unwrap());
 
-        let names: Vec<&str> = json["nodes"]
+        let names: Vec<&str> = json["scenes"][0]["nodes"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|node| node["name"].as_str().unwrap())
+            .map(|node| json["nodes"][node.as_u64().unwrap() as usize]["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, ["scene", "landscape"]);
+        assert!(json["nodes"][0].get("scale").is_none());
         assert_eq!(json["meshes"][1]["primitives"].as_array().unwrap().len(), 1);
         assert_eq!(json["scenes"][0]["nodes"], json!([0, 1]));
     }
