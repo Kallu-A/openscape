@@ -3,9 +3,19 @@ use crate::building::{Building, Kind, Material};
 use crate::geometry::Ring;
 use crate::http::get;
 use serde_json::Value;
+use std::sync::{Arc, Mutex};
 
 const OVERPASS: &str = "https://overpass-api.de/api/interpreter";
 const LANE_WIDTH: f64 = 3.25;
+const EVERYTHING: &str = concat!(
+    r#"way["building"];relation["building"]["type"="multipolygon"];"#,
+    r#"way["natural"="water"];relation["natural"="water"];way["waterway"="riverbank"];"#,
+    r#"way["landuse"="forest"];relation["landuse"="forest"];way["natural"~"^(wood|scrub|heath)$"];relation["natural"="wood"];"#,
+    r#"way["highway"]["name"];"#,
+    r#"way["railway"~"^(rail|tram|light_rail|narrow_gauge)$"];"#,
+);
+
+static LAST_ANSWER: Mutex<Option<(String, Arc<Vec<Value>>)>> = Mutex::new(None);
 
 pub type Project<'a> = &'a dyn Fn(f64, f64) -> [f64; 2];
 
@@ -17,67 +27,96 @@ pub struct Degrees {
 }
 
 pub fn buildings(bounds: &Degrees, project: Project) -> crate::Result<Vec<Building>> {
-    Ok(query(
-        bounds,
-        r#"way["building"];relation["building"]["type"="multipolygon"];"#,
-    )?
-    .iter()
-    .filter_map(|element| building_from(element, project))
-    .collect())
+    Ok(everything(bounds)?
+        .iter()
+        .filter(|element| is_building(element))
+        .filter_map(|element| building_from(element, project))
+        .collect())
 }
 
 pub fn water(bounds: &Degrees, project: Project) -> crate::Result<Vec<Vec<Ring>>> {
-    Ok(query(
-        bounds,
-        r#"way["natural"="water"];relation["natural"="water"];way["waterway"="riverbank"];"#,
-    )?
-    .iter()
-    .map(|element| rings(element, project))
-    .filter(|rings| !rings.is_empty())
-    .collect())
+    Ok(everything(bounds)?
+        .iter()
+        .filter(|element| is_water(element))
+        .map(|element| rings(element, project))
+        .filter(|rings| !rings.is_empty())
+        .collect())
 }
 
 pub fn vegetation(bounds: &Degrees, project: Project) -> crate::Result<Vec<Vegetation>> {
-    Ok(query(
-        bounds,
-        r#"way["landuse"="forest"];relation["landuse"="forest"];way["natural"~"^(wood|scrub|heath)$"];relation["natural"="wood"];"#,
-    )?
-    .iter()
-    .map(|element| Vegetation {
-        cover: cover_of(&element["tags"]),
-        rings: rings(element, project),
-    })
-    .filter(|vegetation| !vegetation.rings.is_empty())
-    .collect())
+    Ok(everything(bounds)?
+        .iter()
+        .filter(|element| is_vegetation(element))
+        .map(|element| Vegetation {
+            cover: cover_of(&element["tags"]),
+            rings: rings(element, project),
+        })
+        .filter(|vegetation| !vegetation.rings.is_empty())
+        .collect())
 }
 
 pub fn streets(bounds: &Degrees, project: Project) -> crate::Result<Vec<Street>> {
-    Ok(query(bounds, r#"way["highway"]["name"];"#)?
+    Ok(everything(bounds)?
         .iter()
+        .filter(|element| is_named_street(element))
         .filter_map(|element| street_from(element, project))
         .collect())
 }
 
 pub fn railways(bounds: &Degrees, project: Project) -> crate::Result<Vec<Railway>> {
-    Ok(query(
-        bounds,
-        r#"way["railway"~"^(rail|tram|light_rail|narrow_gauge)$"];"#,
-    )?
-    .iter()
-    .filter_map(|element| railway_from(element, project))
-    .collect())
+    Ok(everything(bounds)?
+        .iter()
+        .filter(|element| is_railway(element))
+        .filter_map(|element| railway_from(element, project))
+        .collect())
 }
 
-fn query(bounds: &Degrees, statements: &str) -> crate::Result<Vec<Value>> {
+fn everything(bounds: &Degrees) -> crate::Result<Arc<Vec<Value>>> {
     let data = format!(
-        "[out:json][timeout:120][bbox:{},{},{},{}];({statements});out geom;",
+        "[out:json][timeout:180][bbox:{},{},{},{}];({EVERYTHING});out geom;",
         bounds.south, bounds.west, bounds.north, bounds.east
     );
-    let mut answer: Value = serde_json::from_slice(&get(OVERPASS, &[("data", data.as_str())])?)?;
-    match answer["elements"].take() {
-        Value::Array(elements) => Ok(elements),
-        _ => Err("unexpected answer from OpenStreetMap (Overpass)".into()),
+    let mut last = LAST_ANSWER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((asked, elements)) = last.as_ref()
+        && *asked == data
+    {
+        return Ok(Arc::clone(elements));
     }
+    let mut answer: Value = serde_json::from_slice(&get(OVERPASS, &[("data", data.as_str())])?)?;
+    let Value::Array(elements) = answer["elements"].take() else {
+        return Err("unexpected answer from OpenStreetMap (Overpass)".into());
+    };
+    let elements = Arc::new(elements);
+    *last = Some((data, Arc::clone(&elements)));
+    Ok(elements)
+}
+
+fn tag<'a>(element: &'a Value, key: &str) -> Option<&'a str> {
+    element["tags"][key].as_str()
+}
+
+fn is_way(element: &Value) -> bool {
+    element["type"] == "way"
+}
+
+fn is_building(element: &Value) -> bool {
+    tag(element, "building").is_some() && (is_way(element) || tag(element, "type") == Some("multipolygon"))
+}
+
+fn is_water(element: &Value) -> bool {
+    tag(element, "natural") == Some("water") || (is_way(element) && tag(element, "waterway") == Some("riverbank"))
+}
+
+fn is_vegetation(element: &Value) -> bool {
+    tag(element, "landuse") == Some("forest") || matches!(tag(element, "natural"), Some("wood" | "scrub" | "heath"))
+}
+
+fn is_named_street(element: &Value) -> bool {
+    is_way(element) && tag(element, "highway").is_some() && tag(element, "name").is_some()
+}
+
+fn is_railway(element: &Value) -> bool {
+    is_way(element) && matches!(tag(element, "railway"), Some("rail" | "tram" | "light_rail" | "narrow_gauge"))
 }
 
 fn building_from(element: &Value, project: Project) -> Option<Building> {
@@ -258,6 +297,30 @@ fn text(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_answer_holding_every_kind_is_sorted_back_into_buildings_water_woods_streets_and_railways() {
+        let elements: Vec<Value> = serde_json::from_str(
+            r#"[
+                {"type":"way","tags":{"building":"yes"}},
+                {"type":"relation","tags":{"building":"yes","type":"multipolygon"}},
+                {"type":"way","tags":{"natural":"water"}},
+                {"type":"way","tags":{"landuse":"forest"}},
+                {"type":"way","tags":{"highway":"residential","name":"Rue du Rhone"}},
+                {"type":"way","tags":{"highway":"service"}},
+                {"type":"way","tags":{"railway":"tram"}},
+                {"type":"way","tags":{"railway":"abandoned"}}
+            ]"#,
+        )
+        .unwrap();
+        let count = |keep: fn(&Value) -> bool| elements.iter().filter(|element| keep(element)).count();
+
+        assert_eq!(count(is_building), 2);
+        assert_eq!(count(is_water), 1);
+        assert_eq!(count(is_vegetation), 1);
+        assert_eq!(count(is_named_street), 1);
+        assert_eq!(count(is_railway), 1);
+    }
 
     fn flat(latitude: f64, longitude: f64) -> [f64; 2] {
         [longitude * 1000.0, latitude * 1000.0]

@@ -23,6 +23,20 @@ const WMS: Service = Service {
 const TILE_METERS: f64 = 1000.0;
 
 type TileHeights = ((u32, u32), Vec<f32>);
+
+const VEGETATION: u8 = 3;
+const HIGH_VEGETATION: u8 = 5;
+
+fn vegetation_as_crowns(point: LidarPoint) -> LidarPoint {
+    if point.class == VEGETATION {
+        LidarPoint {
+            class: HIGH_VEGETATION,
+            ..point
+        }
+    } else {
+        point
+    }
+}
 const NO_DATA_BELOW: f32 = -1000.0;
 const MARGIN_DEGREES: f64 = 0.0005;
 
@@ -64,7 +78,7 @@ impl Country for Switzerland {
             .filter_map(|tile| tile.url.as_deref())
             .map(|url| scene::read_points(url, area))
             .collect::<crate::Result<_>>()?;
-        Ok(read.into_iter().flatten().collect())
+        Ok(read.into_iter().flatten().map(vegetation_as_crowns).collect())
     }
 
     fn aerial_photo(&self, area: &Area, meters_per_pixel: f64) -> crate::Result<RgbImage> {
@@ -251,6 +265,21 @@ fn heights_from(bytes: &[u8]) -> crate::Result<((u32, u32), Vec<f32>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swiss_vegetation_comes_as_tree_crowns_like_the_french_high_vegetation() {
+        let leaf = LidarPoint {
+            position: [0.0, 0.0, 12.0],
+            class: 3,
+        };
+        let roof = LidarPoint {
+            position: [0.0, 0.0, 15.0],
+            class: 6,
+        };
+
+        assert_eq!(vegetation_as_crowns(leaf).class, 5);
+        assert_eq!(vegetation_as_crowns(roof).class, 6);
+    }
 
     fn fixture(text: &str) -> Value {
         serde_json::from_str(text).unwrap()

@@ -805,7 +805,22 @@ fn landscape(
 fn file_name(label: &str) -> String {
     label
         .to_lowercase()
-        .split(|character: char| !character.is_alphanumeric())
+        .chars()
+        .map(|character| match character {
+            'à' | 'â' | 'ä' | 'á' => "a".to_string(),
+            'ç' => "c".to_string(),
+            'é' | 'è' | 'ê' | 'ë' => "e".to_string(),
+            'î' | 'ï' | 'í' => "i".to_string(),
+            'ô' | 'ö' | 'ó' => "o".to_string(),
+            'ù' | 'û' | 'ü' | 'ú' => "u".to_string(),
+            'ÿ' => "y".to_string(),
+            'ß' => "ss".to_string(),
+            'œ' => "oe".to_string(),
+            'æ' => "ae".to_string(),
+            other => other.to_string(),
+        })
+        .collect::<String>()
+        .split(|character: char| !character.is_ascii_alphanumeric())
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join("-")
@@ -967,5 +982,7 @@ mod tests {
             file_name("Place du Capitole 31000 Toulouse"),
             "place-du-capitole-31000-toulouse"
         );
+        assert_eq!(file_name("Place du Molard 2 1204 Genève"), "place-du-molard-2-1204-geneve");
+        assert_eq!(file_name("Zürich, Bahnhofstraße"), "zurich-bahnhofstrasse");
     }
 }

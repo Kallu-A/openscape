@@ -1421,9 +1421,24 @@ function describeStreet(street) {
   scene.add(outline);
 }
 
+const RECORD_WORDS = {
+  agglomere: 'aggloméré',
+  beton: 'béton',
+  meuliere: 'meulière',
+  metal: 'métal',
+  metallique: 'métallique',
+  platre: 'plâtre',
+  mineral: 'minéral',
+  vegetal: 'végétal',
+  vegetalise: 'végétalisé',
+};
 function describe(building) {
   clearSelection();
-  const said = (text) => (text ? text.charAt(0) + text.slice(1).toLowerCase() : '-');
+  const said = (text) => {
+    if (!text) return '-';
+    const words = text.toLowerCase().replace(/[a-z]+/g, (word) => RECORD_WORDS[word] ?? word);
+    return words.charAt(0).toUpperCase() + words.slice(1);
+  };
   showRows([
     ['Nature', building.nature || '-'],
     ['Usage', building.usage || '-'],
