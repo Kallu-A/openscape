@@ -90,7 +90,7 @@ The scenes it writes carry the credit their data asks for (see [Countries](#coun
 | `--no-horizon` | | Leave out the low-detail landscape around the scene |
 | `--tiles` | on above a 500 m radius | Build and write the scene tile by tile, with a `scene.json` the viewer loads progressively |
 | `--tile-size <meters>` | `200` | Side of a tile, a multiple of 10 |
-| `--roof-textures` | | Cover the roofs with a clean texture of their material instead of the aerial photo |
+| `--roof-textures` | | Cover every roof with a clean texture of its material instead of the aerial photo (steep slopes, which the photo cannot show, always get it) |
 | `--history` | | Also keep the aerial photos of the past and the bare ground under the buildings, for the viewer's Time travel (France) |
 | `--no-cache` | | Download everything again instead of reusing the cache (`$OPENSCAPE_CACHE`, or `openscape` in the user cache folder) |
 | `-h`, `--help` / `-V`, `--version` | | Show the help or the version |

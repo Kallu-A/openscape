@@ -106,6 +106,7 @@ pub struct FacadeSurface {
 
 const LAMP_REACH: f32 = 9.0;
 const BARE_STEP: f64 = 2.0;
+const STEEP_ROOF_RISE: f64 = 0.6;
 const LAMP_HEAD_VERTICES: u32 = 24;
 
 pub struct Bare {
@@ -302,7 +303,10 @@ pub fn build(
             let half = surface.cell_size() / 2.0;
             let [x, y, _] = corners[quad[0]];
             let building = relief.buildings.at(x + half, y + half);
-            let covering = (roof_textures && !building.is_nan())
+            let heights = quad.map(|index| placed[index][2]);
+            let rise = heights.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+                - heights.iter().copied().fold(f64::INFINITY, f64::min);
+            let covering = ((roof_textures || rise > STEEP_ROOF_RISE) && !building.is_nan())
                 .then(|| roofings.get(building as usize).copied().flatten())
                 .flatten();
             match covering {
@@ -903,6 +907,38 @@ mod tests {
         );
         assert_eq!(whole.footprints.len(), 1);
         assert_eq!(west.footprints.len() + east.footprints.len(), 1);
+    }
+
+    #[test]
+    fn a_steep_roof_slope_takes_its_material_texture_instead_of_the_stretched_photo() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let outline = vec![vec![[-6.0, -6.0], [6.0, -6.0], [6.0, 6.0], [-6.0, 6.0], [-6.0, -6.0]]];
+        let mut points = Vec::new();
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                let (z, class) = if x.abs() < 6.0 && y.abs() < 6.0 {
+                    (6.0 + (6.0 - x.abs()) * 1.7, 6)
+                } else {
+                    (0.0, 2)
+                };
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
+            }
+        }
+        let photo = RgbImage::from_pixel(160, 160, Rgb([90, 95, 105]));
+        let buildings = [Building {
+            rings: outline,
+            ..Building::default()
+        }];
+        let relief = Relief::measure(&points, &photo, &buildings, &area);
+
+        let mesh = build(&relief, &photo, &buildings, &area, [0.0, 0.0, relief.lowest], &Area::EVERYWHERE, false);
+
+        assert!(mesh.roofs.iter().any(|roof| !roof.triangles.is_empty()));
     }
 
     #[test]
