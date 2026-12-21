@@ -277,6 +277,40 @@ mod tests {
     }
 
     #[test]
+    fn bushes_and_hedges_leave_the_ground_flat_under_the_photo() {
+        let area = Area::around(0.0, 0.0, 10.0);
+        let photo = RgbImage::from_pixel(100, 100, Rgb([128, 128, 128]));
+        let mut points = Vec::new();
+        for i in 0..80 {
+            for j in 0..80 {
+                let x = -10.0 + (i as f64 + 0.5) * 0.25;
+                let y = -10.0 + (j as f64 + 0.5) * 0.25;
+                points.push(LidarPoint {
+                    position: [x, y, 0.0],
+                    class: 2,
+                });
+                if (x - 3.0).abs() < 1.0 && (y - 3.0).abs() < 1.0 {
+                    points.push(LidarPoint {
+                        position: [x, y, 1.2],
+                        class: 3,
+                    });
+                }
+                if (y + 4.0).abs() < 0.4 && x.abs() < 6.0 {
+                    points.push(LidarPoint {
+                        position: [x, y, 1.8],
+                        class: 4,
+                    });
+                }
+            }
+        }
+
+        let relief = Relief::measure(&points, &photo, &[], &area);
+
+        assert!(relief.surface.at(3.0, 3.0).abs() < 0.01);
+        assert!(relief.surface.at(0.0, -4.0).abs() < 0.01);
+    }
+
+    #[test]
     fn a_lamp_post_vanishes_from_the_surface_while_a_kiosk_and_a_thin_garden_wall_stay() {
         let area = Area::around(0.0, 0.0, 10.0);
         let photo = RgbImage::from_pixel(100, 100, Rgb([128, 128, 128]));

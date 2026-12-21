@@ -120,7 +120,7 @@
         <button id="water" class="toggle active" title="Rippling water that mirrors the sky, over rivers and ponds">Water</button>
         <button id="edge" class="toggle" title="A light-blue line where the detailed scene ends and the landscape begins">Detail edge</button>
         <button id="haze" class="toggle" title="Blur the far edge of the landscape into the sky">Haze</button>
-        <button id="sky" title="Switch between the day and the night sky">Night sky</button>
+        <button id="sky" title="Switch between day and night: the night sky, and a daytime scene dimmed (scenes made with --night also light their windows and lamps)">Night sky</button>
       </div>
       <h2>Share</h2>
       <div class="group">
@@ -177,6 +177,7 @@ const WALK_FIELD_OF_VIEW = 70;
 const ORBIT_FIELD_OF_VIEW = 55;
 const PARALLEL_TILES = 3;
 const DETAIL_REACH = 700;
+const NIGHT_EXPOSURE = 0.38;
 const ATMOSPHERES = {
   day: { top: '#5b8fd1', horizon: '#dce6ef', fog: '#cfdbe6' },
   winter: { top: '#8fa6bf', horizon: '#e8edf2', fog: '#dde4ec' },
@@ -264,6 +265,9 @@ function setAtmosphere(name) {
   skyColors.horizon.value.set(colors.horizon);
   scene.fog.color.set(colors.fog);
   panel.sky.textContent = name === 'night' ? 'Day sky' : 'Night sky';
+  const dimmed = name === 'night' && !info.night;
+  renderer.toneMapping = dimmed ? THREE.LinearToneMapping : THREE.NoToneMapping;
+  renderer.toneMappingExposure = NIGHT_EXPOSURE;
 }
 setAtmosphere('day');
 
@@ -1417,14 +1421,15 @@ function describeStreet(street) {
   scene.add(outline);
 }
 
-function describe(building, height) {
+function describe(building) {
   clearSelection();
+  const said = (text) => (text ? text.charAt(0) + text.slice(1).toLowerCase() : '-');
   showRows([
     ['Nature', building.nature || '-'],
     ['Usage', building.usage || '-'],
     ['Floors', building.floors ?? '-'],
     ['Height', building.height != null ? `${building.height.toFixed(1)} m` : '-'],
-    ['Roof', building.roof ?? '-'],
+    ['Roof', building.record?.roof ? said(building.record.roof) : building.roof ?? '-'],
   ]);
   if (building.price) {
     const [first, last] = building.price.years;
@@ -1434,12 +1439,10 @@ function describe(building, height) {
     ]);
   }
   if (building.record) {
-    const said = (text) => (text ? text.charAt(0) + text.slice(1).toLowerCase() : '-');
     showRows([
       ['Built', building.record.built ?? '-'],
       ['Energy label', building.record.energy ? `${building.record.energy} (DPE)` : '-'],
       ['Walls', said(building.record.walls)],
-      ['Roof covering', said(building.record.roof)],
     ]);
   }
   if (building.solar && solarIdeal) {
@@ -1447,13 +1450,22 @@ function describe(building, height) {
     showRows([
       ['Sun, best part', share(building.solar.best)],
       ['Sun, average', share(building.solar.mean)],
-      ['Well placed', `${Math.round(building.solar.well_placed_area).toLocaleString('en')} m² of roof`],
+      ...(building.solar.well_placed_area >= 1
+        ? [['Well placed', `${Math.round(building.solar.well_placed_area).toLocaleString('en')} m² of roof`]]
+        : []),
     ]);
   }
-  const points = building.ring.map(([east, north]) => new THREE.Vector3(east, height + 0.3, -north));
-  outline = new THREE.LineLoop(
-    new THREE.BufferGeometry().setFromPoints(points),
-    new THREE.LineBasicMaterial({ color: 0xffd24a, depthTest: false, fog: false }),
+  const edges = [];
+  building.ring.forEach(([east, north], index) => {
+    const [nextEast, nextNorth] = building.ring[(index + 1) % building.ring.length];
+    for (const level of [building.base + 0.2, building.top + 0.2]) {
+      edges.push(new THREE.Vector3(east, level, -north), new THREE.Vector3(nextEast, level, -nextNorth));
+    }
+    edges.push(new THREE.Vector3(east, building.base + 0.2, -north), new THREE.Vector3(east, building.top + 0.2, -north));
+  });
+  outline = new THREE.LineSegments(
+    new THREE.BufferGeometry().setFromPoints(edges),
+    new THREE.LineBasicMaterial({ color: 0xffd24a, depthTest: false, fog: false, transparent: true, opacity: 0.85 }),
   );
   outline.renderOrder = 10;
   scene.add(outline);
@@ -1537,7 +1549,7 @@ function pick(event) {
   const railway = building ? null : railwayAt(hit.point.x, -hit.point.z);
   const street = building || railway ? null : streetAt(hit.point.x, -hit.point.z);
   if (building) {
-    describe(building, hit.point.y);
+    describe(building);
   } else if (railway) {
     clearSelection();
     showRows([['Railway', railway.nature || '-']]);

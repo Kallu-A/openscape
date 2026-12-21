@@ -76,10 +76,10 @@ impl Relief {
                 loose.raise(x, y, z);
             }
             top.raise(x, y, z);
-            if point.class == 5 {
-                crowns.raise(x, y, z);
-            } else {
-                surface.raise(x, y, z);
+            match point.class {
+                5 => crowns.raise(x, y, z),
+                3 | 4 => {}
+                _ => surface.raise(x, y, z),
             }
         }
         ground.fill_holes(lowest);
