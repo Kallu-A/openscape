@@ -20,7 +20,7 @@ It writes a colored point cloud (`.ply`) and a textured mesh (`.glb`) in `res/`,
 
 Open `viewer/index.html` in a recent browser (WebGL 2; it loads Three.js from a CDN, so it needs network access) and drop the GLB, or the tiles folder, on it. Drag to turn, scroll to zoom, click a building, a street or a railway for its details, press F to walk the streets (W A S D, Shift to run, Esc to stop) and M to measure. The panel adds the rest: Flood, Sun and its shadows, Time travel, the Age, Energy, Prices and Solar layers, street names, night sky, a link to the current view, a screenshot or a 20-second fly-over video.
 
-The GLB also opens in Blender, Godot, Unity (glTFast), Unreal or any glTF viewer, and the PLY in CloudCompare or MeshLab.
+The GLB also opens in Blender, Godot, Unity (glTFast) or any glTF viewer, and the PLY in CloudCompare or MeshLab. By default it is packed for the browser: compressed positions and one object for the whole city. For a game engine, add `--game`: a plain glTF any importer reads (Unreal included), each building in its own object to select, hide or script, and a `.collision.glb` next to it to use as a collider. It costs a heavier file and more draw calls, which is why it is not the default.
 
 ## How it works
 
@@ -68,6 +68,7 @@ The credits land in the files. OpenStreetMap is read through the public Overpass
 - Where a building outline and the LiDAR roof edge disagree by more than a meter, the steps stay.
 - The roof lean on the aerial photo is measured once for the whole square (once per tile with `--tiles`): where the photo is stitched from two flights, part of the roofs keep a small offset.
 - Time travel does not rebuild the past in 3D: it lays the old aerial photo flat on the bare ground, without today's buildings and trees, and Today brings the scene back as it was.
+- With `--game`, roofs and walls go to the building whose outline holds or nearly touches them: on terraced houses, a shared wall can land in the neighbor's object.
 - Solar figures are for a clear-sky year: they compare roofs rather than promise a yield.
 - In one piece, large squares get heavy fast: about 1.4 million points for `--radius 100` in a city center, 12 million for `--radius 300`. With `--tiles` only one tile is held at a time.
 
@@ -92,6 +93,6 @@ The scenes it writes carry the credit their data asks for (see [Countries](#coun
 | `--tile-size <meters>` | `200` | Side of a tile, a multiple of 10 |
 | `--roof-textures` | | Cover every roof with a clean texture of its material instead of the aerial photo (steep slopes, which the photo cannot show, always get it) |
 | `--history` | | Also keep the aerial photos of the past and the bare ground under the buildings, for the viewer's Time travel (France) |
-| `--game` | | Export for game engines: a plain glTF without the compression extensions, objects at scale 1, and `<name>.collision.glb`, a light mesh of the ground and buildings to use as a collider |
+| `--game` | | Export for game engines: a plain glTF without the compression extensions, objects at scale 1, each building in its own object (`building <n>`, the n-th of the `buildings` extras), and `<name>.collision.glb`, a light mesh of the ground and buildings to use as a collider |
 | `--no-cache` | | Download everything again instead of reusing the cache (`$OPENSCAPE_CACHE`, or `openscape` in the user cache folder) |
 | `-h`, `--help` / `-V`, `--version` | | Show the help or the version |

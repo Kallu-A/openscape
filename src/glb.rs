@@ -1,11 +1,11 @@
 use crate::facades;
 use crate::roofing;
-use crate::mesh::Mesh;
+use crate::mesh::{Footprint, Mesh};
 use image::codecs::jpeg::JpegEncoder;
 use image::{ImageFormat, RgbImage, imageops};
 use rayon::prelude::*;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Cursor};
 use std::path::Path;
@@ -58,6 +58,7 @@ struct Surface<'a> {
     colors: Option<&'a [[f32; 3]]>,
     texture: Option<usize>,
     landscape: bool,
+    building: Option<usize>,
 }
 
 struct GroundPart {
@@ -227,6 +228,8 @@ struct Document {
     materials: Vec<Value>,
     primitives: Vec<Value>,
     landscape: Vec<Value>,
+    buildings: BTreeMap<usize, Vec<Value>>,
+    material_of: HashMap<String, usize>,
     plain: bool,
 }
 
@@ -271,7 +274,6 @@ impl Document {
             );
             (low, [0, 1].map(|k| (high[k] - low[k]).max(1e-6)))
         });
-        let mut shared_material = None;
         for chunk in chunks(surface.triangles) {
             let count = chunk.vertices.len();
             let quantized: Vec<[i16; 3]> = chunk
@@ -388,23 +390,31 @@ impl Document {
                 "bufferView": view, "componentType": UNSIGNED_SHORT, "count": triangles.len() * 3, "type": "SCALAR",
             }));
 
-            let material = *shared_material.get_or_insert_with(|| {
-                let mut appearance = json!({ "metallicFactor": 0, "roughnessFactor": 1 });
-                if let Some(base_color) = base_color {
-                    appearance["baseColorTexture"] = base_color;
-                }
-                self.materials.push(json!({
-                    "name": surface.name,
-                    "pbrMetallicRoughness": appearance,
-                    "doubleSided": true,
-                    "extensions": { "KHR_materials_unlit": {} },
-                }));
-                self.materials.len() - 1
+            let mut appearance = json!({ "metallicFactor": 0, "roughnessFactor": 1 });
+            if let Some(base_color) = base_color {
+                appearance["baseColorTexture"] = base_color;
+            }
+            let material = json!({
+                "name": surface.name,
+                "pbrMetallicRoughness": appearance,
+                "doubleSided": true,
+                "extensions": { "KHR_materials_unlit": {} },
             });
+            let key = material.to_string();
+            let material = match self.material_of.get(&key) {
+                Some(&index) => index,
+                None => {
+                    self.materials.push(material);
+                    self.material_of.insert(key, self.materials.len() - 1);
+                    self.materials.len() - 1
+                }
+            };
             let primitive =
                 json!({ "attributes": attributes, "indices": indices, "material": material });
             if surface.landscape {
                 self.landscape.push(primitive);
+            } else if let Some(building) = surface.building {
+                self.buildings.entry(building).or_default().push(primitive);
             } else {
                 self.primitives.push(primitive);
             }
@@ -415,28 +425,36 @@ impl Document {
         while !self.bin.len().is_multiple_of(4) {
             self.bin.push(0);
         }
-        let mut meshes = Vec::new();
-        for (name, primitives) in [("scene", &self.primitives), ("landscape", &self.landscape)] {
-            if !primitives.is_empty() {
-                meshes.push(json!({ "name": name, "primitives": primitives }));
+        let scale = if self.plain { 1.0 } else { scale };
+        let scene_parts: Vec<(String, Vec<Value>)> = std::iter::once(("scene mesh".to_string(), self.primitives))
+            .chain(self.buildings.into_iter().map(|(building, primitives)| (format!("building {building}"), primitives)))
+            .filter(|(_, primitives)| !primitives.is_empty())
+            .collect();
+        let landscape_parts: Vec<(String, Vec<Value>)> = std::iter::once(("landscape mesh".to_string(), self.landscape))
+            .filter(|(_, primitives)| !primitives.is_empty())
+            .collect();
+        let mut meshes: Vec<Value> = Vec::new();
+        let mut nodes: Vec<Value> = Vec::new();
+        let mut roots = Vec::new();
+        for (name, parts) in [("scene", scene_parts), ("landscape", landscape_parts)] {
+            if parts.is_empty() {
+                continue;
+            }
+            let holder = nodes.len();
+            roots.push(holder);
+            let children: Vec<usize> = (0..parts.len()).map(|index| holder + 1 + index).collect();
+            nodes.push(json!({ "name": name, "children": children }));
+            for (part, primitives) in parts {
+                meshes.push(json!({ "name": part, "primitives": primitives }));
+                nodes.push(json!({ "name": part, "mesh": meshes.len() - 1, "scale": [scale, scale, scale] }));
             }
         }
-        let holders = meshes.len();
-        let mut nodes: Vec<Value> = meshes
-            .iter()
-            .enumerate()
-            .map(|(index, mesh)| json!({ "name": mesh["name"], "children": [holders + index] }))
-            .collect();
-        let scale = if self.plain { 1.0 } else { scale };
-        nodes.extend(meshes.iter().enumerate().map(|(index, mesh)| {
-            json!({ "name": format!("{} mesh", mesh["name"].as_str().unwrap_or_default()), "mesh": index, "scale": [scale, scale, scale] })
-        }));
         let mut document = json!({
             "asset": { "version": "2.0", "generator": "openscape", "copyright": credit },
             "extensionsUsed": ["KHR_materials_unlit", "KHR_mesh_quantization", "KHR_texture_transform"],
             "extensionsRequired": ["KHR_mesh_quantization", "KHR_texture_transform"],
             "scene": 0,
-            "scenes": [{ "nodes": (0..holders).collect::<Vec<_>>(), "extras": extras }],
+            "scenes": [{ "nodes": roots, "extras": extras }],
             "nodes": nodes,
             "meshes": meshes,
             "materials": self.materials,
@@ -622,17 +640,33 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage, plain: bool) -> Result<Vec<u8>, imag
     for ((era, _), bytes) in mesh.history.iter().zip(old_jpegs) {
         eras.push((era.clone(), document.texture(&bytes?, "image/jpeg", PHOTO_SAMPLER)));
     }
+    let footprints = Footprints::new(&mesh.footprints);
+    let split = |triangles: &[[u32; 3]], positions: &[[f32; 3]], reach: f32| {
+        if plain {
+            footprints.split(triangles, positions, reach)
+        } else {
+            (triangles.to_vec(), BTreeMap::new())
+        }
+    };
+    let ground_pieces: Vec<_> = parts.iter().map(|part| split(&part.triangles, &part.positions, 0.0)).collect();
+    let facade_pieces: Vec<_> = mesh.facades.iter().map(|facade| split(&facade.triangles, &facade.positions, WALL_REACH)).collect();
+    let roof_pieces: Vec<_> = mesh.roofs.iter().map(|roof| split(&roof.triangles, &roof.positions, WALL_REACH)).collect();
+
     let mut surfaces = Vec::new();
-    for (part, bytes) in parts.iter().zip(jpegs) {
-        surfaces.push(Surface {
-            name: "aerial photo".to_string(),
-            positions: &part.positions,
-            triangles: &part.triangles,
-            uvs: Some(&part.uvs),
-            colors: Some(&part.colors),
-            texture: Some(document.texture(&bytes?, "image/jpeg", PHOTO_SAMPLER)),
-            landscape: false,
-        });
+    for ((part, bytes), (rest, owned)) in parts.iter().zip(jpegs).zip(&ground_pieces) {
+        let texture = Some(document.texture(&bytes?, "image/jpeg", PHOTO_SAMPLER));
+        for (building, triangles) in std::iter::once((None, rest)).chain(owned.iter().map(|(building, triangles)| (Some(*building), triangles))) {
+            surfaces.push(Surface {
+                name: "aerial photo".to_string(),
+                positions: &part.positions,
+                triangles,
+                uvs: Some(&part.uvs),
+                colors: Some(&part.colors),
+                texture,
+                landscape: false,
+                building,
+            });
+        }
     }
     if let Some(horizon) = &mesh.horizon {
         surfaces.push(Surface {
@@ -643,6 +677,7 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage, plain: bool) -> Result<Vec<u8>, imag
             colors: Some(&horizon.colors),
             texture: Some(document.texture(&jpeg(&horizon.photo)?, "image/jpeg", PHOTO_SAMPLER)),
             landscape: true,
+            building: None,
         });
     }
     surfaces.push(Surface {
@@ -653,31 +688,37 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage, plain: bool) -> Result<Vec<u8>, imag
         colors: Some(&mesh.painted_colors),
         texture: None,
         landscape: false,
+        building: None,
     });
-    for (facade, png) in mesh.facades.iter().zip(pngs) {
-        surfaces.push(Surface {
-            name: format!(
-                "{:?} {:?} facade",
-                facade.look.material, facade.look.openings
-            ),
-            positions: &facade.positions,
-            triangles: &facade.triangles,
-            uvs: Some(&facade.uvs),
-            colors: Some(&facade.colors),
-            texture: Some(document.texture(&png?, "image/png", FACADE_SAMPLER)),
-            landscape: false,
-        });
+    for ((facade, png), (rest, owned)) in mesh.facades.iter().zip(pngs).zip(&facade_pieces) {
+        let texture = Some(document.texture(&png?, "image/png", FACADE_SAMPLER));
+        for (building, triangles) in std::iter::once((None, rest)).chain(owned.iter().map(|(building, triangles)| (Some(*building), triangles))) {
+            surfaces.push(Surface {
+                name: format!("{:?} {:?} facade", facade.look.material, facade.look.openings),
+                positions: &facade.positions,
+                triangles,
+                uvs: Some(&facade.uvs),
+                colors: Some(&facade.colors),
+                texture,
+                landscape: false,
+                building,
+            });
+        }
     }
-    for (roof, png) in mesh.roofs.iter().zip(roof_pngs) {
-        surfaces.push(Surface {
-            name: format!("{} roof", roof.roofing.name()),
-            positions: &roof.positions,
-            triangles: &roof.triangles,
-            uvs: Some(&roof.uvs),
-            colors: Some(&roof.colors),
-            texture: Some(document.texture(&png?, "image/png", FACADE_SAMPLER)),
-            landscape: false,
-        });
+    for ((roof, png), (rest, owned)) in mesh.roofs.iter().zip(roof_pngs).zip(&roof_pieces) {
+        let texture = Some(document.texture(&png?, "image/png", FACADE_SAMPLER));
+        for (building, triangles) in std::iter::once((None, rest)).chain(owned.iter().map(|(building, triangles)| (Some(*building), triangles))) {
+            surfaces.push(Surface {
+                name: format!("{} roof", roof.roofing.name()),
+                positions: &roof.positions,
+                triangles,
+                uvs: Some(&roof.uvs),
+                colors: Some(&roof.colors),
+                texture,
+                landscape: false,
+                building,
+            });
+        }
     }
 
     let extent = surfaces
@@ -686,10 +727,92 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage, plain: bool) -> Result<Vec<u8>, imag
         .flat_map(|&position| up_y(position))
         .fold(0.0_f32, |extent, value| extent.max(value.abs()));
     let scale = (extent / 32_000.0).max(1e-6);
-    for surface in &surfaces {
+    for surface in surfaces.iter().filter(|surface| !surface.triangles.is_empty()) {
         document.add(surface, scale);
     }
     Ok(document.into_glb(scene_extras(mesh, &eras), &mesh.provenance.credit, scale))
+}
+
+const WALL_REACH: f32 = 1.5;
+
+type Split = (Vec<[u32; 3]>, BTreeMap<usize, Vec<[u32; 3]>>);
+
+struct Footprints<'a> {
+    rings: Vec<&'a [[f32; 2]]>,
+    boxes: Vec<([f32; 2], [f32; 2])>,
+}
+
+impl<'a> Footprints<'a> {
+    fn new(footprints: &'a [Footprint]) -> Self {
+        let rings: Vec<&[[f32; 2]]> = footprints.iter().map(|footprint| footprint.ring.as_slice()).collect();
+        let boxes = rings
+            .iter()
+            .map(|ring| {
+                ring.iter().fold(([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]), |(low, high), point| {
+                    ([low[0].min(point[0]), low[1].min(point[1])], [high[0].max(point[0]), high[1].max(point[1])])
+                })
+            })
+            .collect();
+        Footprints { rings, boxes }
+    }
+
+    fn owner(&self, [x, y]: [f32; 2], reach: f32) -> Option<usize> {
+        let near = |index: usize, margin: f32| {
+            let (low, high) = self.boxes[index];
+            x >= low[0] - margin && x <= high[0] + margin && y >= low[1] - margin && y <= high[1] + margin
+        };
+        (0..self.rings.len())
+            .find(|&index| near(index, 0.0) && encloses(self.rings[index], x, y))
+            .or_else(|| {
+                (0..self.rings.len())
+                    .filter(|&index| reach > 0.0 && near(index, reach))
+                    .map(|index| (index, distance_to(self.rings[index], [x, y])))
+                    .filter(|&(_, distance)| distance <= reach)
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(index, _)| index)
+            })
+    }
+
+    fn split(&self, triangles: &[[u32; 3]], positions: &[[f32; 3]], reach: f32) -> Split {
+        let mut rest = Vec::new();
+        let mut owned: BTreeMap<usize, Vec<[u32; 3]>> = BTreeMap::new();
+        for &triangle in triangles {
+            let corners = triangle.map(|vertex| positions[vertex as usize]);
+            let middle = [0, 1].map(|k| (corners[0][k] + corners[1][k] + corners[2][k]) / 3.0);
+            match self.owner(middle, reach) {
+                Some(building) => owned.entry(building).or_default().push(triangle),
+                None => rest.push(triangle),
+            }
+        }
+        (rest, owned)
+    }
+}
+
+fn encloses(ring: &[[f32; 2]], x: f32, y: f32) -> bool {
+    let mut inside = false;
+    for (index, &[ax, ay]) in ring.iter().enumerate() {
+        let [bx, by] = ring[(index + ring.len() - 1) % ring.len()];
+        if (ay > y) != (by > y) && x < ax + (y - ay) / (by - ay) * (bx - ax) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+fn distance_to(ring: &[[f32; 2]], point: [f32; 2]) -> f32 {
+    ring.windows(2)
+        .map(|pair| {
+            let (from, to) = (pair[0], pair[1]);
+            let along = [to[0] - from[0], to[1] - from[1]];
+            let length = along[0] * along[0] + along[1] * along[1];
+            let share = if length > 0.0 {
+                (((point[0] - from[0]) * along[0] + (point[1] - from[1]) * along[1]) / length).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (from[0] + along[0] * share - point[0]).hypot(from[1] + along[1] * share - point[1])
+        })
+        .fold(f32::INFINITY, f32::min)
 }
 
 #[cfg(test)]
@@ -787,6 +910,24 @@ mod tests {
     }
 
     #[test]
+    fn a_game_export_holds_each_building_in_its_own_object_sharing_the_materials() {
+        let (mesh, photo) = square_on(4);
+
+        let json = json_of(&glb_bytes(&mesh, &photo, true).unwrap());
+
+        let names: Vec<&str> = json["nodes"].as_array().unwrap().iter().map(|node| node["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"building 0"));
+        assert!(names.contains(&"scene mesh"));
+        let building = json["nodes"].as_array().unwrap().iter().find(|node| node["name"] == "building 0").unwrap();
+        assert!(!json["meshes"][building["mesh"].as_u64().unwrap() as usize]["primitives"].as_array().unwrap().is_empty());
+        let materials: Vec<String> = json["materials"].as_array().unwrap().iter().map(|material| material.to_string()).collect();
+        let mut distinct = materials.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), materials.len());
+    }
+
+    #[test]
     fn the_collision_mesh_is_a_bare_triangle_list_a_game_engine_reads_as_a_collider() {
         let (mut mesh, _) = square_on(4);
         mesh.collision_positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 2.0]];
@@ -824,7 +965,7 @@ mod tests {
         assert_eq!(names, ["scene", "landscape"]);
         assert!(json["nodes"][0].get("scale").is_none());
         assert_eq!(json["meshes"][1]["primitives"].as_array().unwrap().len(), 1);
-        assert_eq!(json["scenes"][0]["nodes"], json!([0, 1]));
+        assert_eq!(json["scenes"][0]["nodes"], json!([0, 2]));
     }
 
     #[test]
