@@ -641,8 +641,14 @@ fn make_part(
         );
         Ok((colored, mesh))
     })?;
-    mesh.streets = mesh::street_lines(&streets, &relief, origin, keep);
-    mesh.railways = mesh::rail_lines(&railways, &relief, origin, keep);
+    let within = Area {
+        min_x: area.min_x.max(keep.min_x),
+        min_y: area.min_y.max(keep.min_y),
+        max_x: area.max_x.min(keep.max_x),
+        max_y: area.max_y.min(keep.max_y),
+    };
+    mesh.streets = mesh::street_lines(&streets, &relief, origin, &within);
+    mesh.railways = mesh::rail_lines(&railways, &relief, origin, &within);
     mesh.waters = mesh::water_surfaces(&relief, origin, keep);
     mesh.latitude = place.latitude;
     mesh.longitude = place.longitude;
@@ -932,8 +938,8 @@ mod tests {
                 })
                 .sum()
         };
-        assert_eq!(overlays("streets"), 1);
-        assert_eq!(overlays("railways"), 1);
+        assert_eq!(overlays("streets"), 3);
+        assert_eq!(overlays("railways"), 3);
         assert_eq!(overlays("water"), 1);
         assert_eq!(manifest["horizon"], "horizon.glb");
         assert!(tiles_folder.join("horizon.glb").exists());

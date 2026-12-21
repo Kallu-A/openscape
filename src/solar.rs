@@ -283,9 +283,7 @@ mod tests {
             |x, y| {
                 if x.abs() < 8.0 && (-12.0..-6.0).contains(&y) {
                     Some(40.0)
-                } else if x.abs() < 8.0 && (0.0..6.0).contains(&y) {
-                    Some(6.0)
-                } else if x.abs() < 8.0 && (-28.0..-22.0).contains(&y) {
+                } else if x.abs() < 8.0 && ((0.0..6.0).contains(&y) || (-28.0..-22.0).contains(&y)) {
                     Some(6.0)
                 } else {
                     None

@@ -94,6 +94,21 @@ impl Grid {
         })
     }
 
+    pub fn smooth_at(&self, x: f64, y: f64) -> f64 {
+        let across = (x - self.min_x) / self.cell - 0.5;
+        let up = (y - self.min_y) / self.cell - 0.5;
+        let (column, row) = (across.floor(), up.floor());
+        let value = |column: f64, row: f64| {
+            let column = column.clamp(0.0, (self.columns - 1) as f64) as usize;
+            let row = row.clamp(0.0, (self.rows - 1) as f64) as usize;
+            self.values[row * self.columns + column]
+        };
+        let (east, north) = (across - column, up - row);
+        let south_side = value(column, row) * (1.0 - east) + value(column + 1.0, row) * east;
+        let north_side = value(column, row + 1.0) * (1.0 - east) + value(column + 1.0, row + 1.0) * east;
+        south_side * (1.0 - north) + north_side * north
+    }
+
     pub fn cell_size(&self) -> f64 {
         self.cell
     }
@@ -154,6 +169,19 @@ impl Grid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_smooth_height_slopes_evenly_between_two_cells_instead_of_stepping() {
+        let mut grid = Grid::new(&Area::around(0.0, 0.0, 10.0), 10.0);
+        grid.set(-5.0, -5.0, 0.0);
+        grid.set(5.0, -5.0, 10.0);
+        grid.set(-5.0, 5.0, 0.0);
+        grid.set(5.0, 5.0, 10.0);
+
+        assert_eq!(grid.smooth_at(0.0, 0.0), 5.0);
+        assert_eq!(grid.smooth_at(-5.0, 0.0), 0.0);
+        assert_eq!(grid.smooth_at(2.5, -5.0), 7.5);
+    }
 
     #[test]
     fn an_empty_cell_takes_the_height_of_its_filled_neighbors() {

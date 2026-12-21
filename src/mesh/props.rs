@@ -113,11 +113,10 @@ fn add_box(mesh: &mut Mesh, low: [f64; 3], high: [f64; 3], color: [f64; 3], orig
 
 const TALLEST_CHIMNEY: f64 = 2.5;
 
-pub(super) fn add_chimney(mesh: &mut Mesh, chimney: &Chimney, origin: [f64; 3]) {
+pub(super) fn add_chimney(mesh: &mut Mesh, chimney: &Chimney, masonry: [f64; 3], origin: [f64; 3]) {
     let [west, south] = chimney.low;
     let [east, north] = chimney.high;
     let (bottom, top) = (chimney.base - 0.3, chimney.top.min(chimney.base + TALLEST_CHIMNEY));
-    let brick = [150.0, 88.0, 70.0];
     let sides = [
         ([[west, south], [east, south]], [0.0, -1.0]),
         ([[east, south], [east, north]], [1.0, 0.0]),
@@ -126,7 +125,7 @@ pub(super) fn add_chimney(mesh: &mut Mesh, chimney: &Chimney, origin: [f64; 3]) 
     ];
     for ([a, b], outward) in sides {
         let first = mesh.painted_positions.len() as u32;
-        let color = brick.map(|channel| channel * sunlight(Some(outward)));
+        let color = masonry.map(|channel| channel * 0.85 * sunlight(Some(outward)));
         for [x, y, z] in [
             [a[0], a[1], bottom],
             [b[0], b[1], bottom],

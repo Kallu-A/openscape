@@ -21,6 +21,8 @@ const WMS: Service = Service {
     max_side: 4000,
 };
 const TILE_METERS: f64 = 1000.0;
+
+type TileHeights = ((u32, u32), Vec<f32>);
 const NO_DATA_BELOW: f32 = -1000.0;
 const MARGIN_DEGREES: f64 = 0.0005;
 
@@ -71,10 +73,10 @@ impl Country for Switzerland {
 
     fn terrain(&self, area: &Area, cell: f64) -> crate::Result<Grid> {
         let tiles = newest_tiles(&items("ch.swisstopo.swissalti3d", area)?, "_2_2056_5728.tif");
-        let decoded: HashMap<[i64; 2], ((u32, u32), Vec<f32>)> = tiles
+        let decoded: HashMap<[i64; 2], TileHeights> = tiles
             .par_iter()
             .filter_map(|tile| Some((tile.corner, tile.url.clone()?)))
-            .map(|(corner, url)| -> crate::Result<([i64; 2], ((u32, u32), Vec<f32>))> {
+            .map(|(corner, url)| -> crate::Result<([i64; 2], TileHeights)> {
                 Ok((corner, heights_from(&get(&url, &[])?)?))
             })
             .collect::<crate::Result<_>>()?;
@@ -291,7 +293,7 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .flat_map(|element| osm_rings(element))
+            .flat_map(osm_rings)
             .collect();
         let named_roads = roads["elements"].as_array().unwrap().len();
 

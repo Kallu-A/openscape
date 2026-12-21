@@ -7,6 +7,7 @@ use crate::relief::Relief;
 
 const CORNICE: f64 = 0.5;
 const NARROWEST_WINDOWED_WALL: f64 = 1.8;
+const HIGHEST_STREET_FOOT: f64 = 4.0;
 const EAVE_INSET: f64 = 0.75;
 const WALL_STEP: f64 = 1.5;
 const ROOF_STEP: f64 = 3.0;
@@ -103,7 +104,7 @@ impl Walls<'_> {
             .fold(f64::INFINITY, f64::min);
         let top = heights[highest];
         let street_facade =
-            foot - relief.ground.at(middle[0], middle[1]) < 2.0 && top - foot >= 4.0;
+            foot - relief.ground.at(middle[0], middle[1]) < HIGHEST_STREET_FOOT && top - foot >= 4.0;
         let on_outline = self
             .outlines
             .distance([middle[0], middle[1]])

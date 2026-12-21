@@ -4,6 +4,7 @@ use crate::relief::Relief;
 use crate::scene::Area;
 
 const USUAL_WIDTH: f64 = 5.0;
+const LINE_STEP: f64 = 2.0;
 
 pub struct StreetLine {
     pub name: String,
@@ -29,11 +30,14 @@ pub fn street_lines(
 ) -> Vec<StreetLine> {
     streets
         .iter()
-        .filter(|street| belongs(&street.line, keep))
-        .map(|street| StreetLine {
-            name: street.name.clone(),
-            width: street.width.unwrap_or(USUAL_WIDTH) as f32,
-            points: on_ground(&street.line, relief, origin),
+        .flat_map(|street| {
+            on_ground(&street.line, relief, origin, keep)
+                .into_iter()
+                .map(|points| StreetLine {
+                    name: street.name.clone(),
+                    width: street.width.unwrap_or(USUAL_WIDTH) as f32,
+                    points,
+                })
         })
         .collect()
 }
@@ -46,10 +50,13 @@ pub fn rail_lines(
 ) -> Vec<RailLine> {
     railways
         .iter()
-        .filter(|railway| belongs(&railway.line, keep))
-        .map(|railway| RailLine {
-            nature: railway.nature.clone(),
-            points: on_ground(&railway.line, relief, origin),
+        .flat_map(|railway| {
+            on_ground(&railway.line, relief, origin, keep)
+                .into_iter()
+                .map(|points| RailLine {
+                    nature: railway.nature.clone(),
+                    points,
+                })
         })
         .collect()
 }
@@ -77,26 +84,37 @@ pub fn water_surfaces(relief: &Relief, origin: [f64; 3], keep: &Area) -> Vec<Wat
         .collect()
 }
 
-fn belongs(line: &[[f64; 2]], keep: &Area) -> bool {
-    line.first()
-        .zip(line.last())
-        .is_some_and(|(first, last)| {
-            keep.contains((first[0] + last[0]) / 2.0, (first[1] + last[1]) / 2.0)
-        })
-}
-
-fn on_ground(line: &[[f64; 2]], relief: &Relief, origin: [f64; 3]) -> Vec<[f32; 3]> {
-    line.iter()
-        .map(|&[x, y]| {
-            let ground = relief.ground.at(x, y);
-            let z = if ground.is_nan() { origin[2] } else { ground };
-            [
-                (x - origin[0]) as f32,
-                (y - origin[1]) as f32,
-                (z - origin[2]) as f32,
-            ]
-        })
-        .collect()
+fn on_ground(line: &[[f64; 2]], relief: &Relief, origin: [f64; 3], keep: &Area) -> Vec<Vec<[f32; 3]>> {
+    let mut along = line.first().copied().into_iter().collect::<Vec<_>>();
+    for pair in line.windows(2) {
+        let ([ax, ay], [bx, by]) = (pair[0], pair[1]);
+        let steps = ((bx - ax).hypot(by - ay) / LINE_STEP).ceil().max(1.0) as usize;
+        along.extend((1..=steps).map(|step| {
+            let share = step as f64 / steps as f64;
+            [ax + (bx - ax) * share, ay + (by - ay) * share]
+        }));
+    }
+    let mut pieces = Vec::new();
+    let mut piece = Vec::new();
+    for [x, y] in along {
+        let ground = relief.ground.smooth_at(x, y);
+        if relief.ground.at(x, y).is_nan() || ground.is_nan() || !keep.contains(x, y) {
+            if piece.len() >= 2 {
+                pieces.push(std::mem::take(&mut piece));
+            }
+            piece.clear();
+            continue;
+        }
+        piece.push([
+            (x - origin[0]) as f32,
+            (y - origin[1]) as f32,
+            (ground - origin[2]) as f32,
+        ]);
+    }
+    if piece.len() >= 2 {
+        pieces.push(piece);
+    }
+    pieces
 }
 
 #[cfg(test)]
@@ -139,8 +157,37 @@ mod tests {
 
         assert_eq!(kept.len(), 1);
         assert!(elsewhere.is_empty());
-        assert_eq!(kept[0].points, [[-15.0, 2.0, 10.0], [-5.0, 2.0, 10.0]]);
+        assert_eq!(kept[0].points.first(), Some(&[-15.0, 2.0, 10.0]));
+        assert_eq!(kept[0].points.last(), Some(&[-5.0, 2.0, 10.0]));
+        assert!(kept[0].points.iter().all(|point| point[2] == 10.0));
         assert_eq!(kept[0].width, 5.0);
+    }
+
+    #[test]
+    fn a_tram_line_running_far_beyond_the_scene_is_cut_at_its_edge_and_stays_on_the_ground() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let points: Vec<LidarPoint> = (0..80)
+            .flat_map(|i| (0..80).map(move |j| (i, j)))
+            .map(|(i, j)| LidarPoint {
+                position: [
+                    -20.0 + (i as f64 + 0.5) * 0.5,
+                    -20.0 + (j as f64 + 0.5) * 0.5,
+                    100.0,
+                ],
+                class: 2,
+            })
+            .collect();
+        let relief = Relief::measure(&points, &RgbImage::new(4, 4), &[], &area);
+        let tram = Railway {
+            nature: "Tramway".to_string(),
+            line: vec![[-500.0, 3.0], [500.0, 3.0]],
+        };
+
+        let kept = rail_lines(&[tram], &relief, [0.0, 0.0, 90.0], &area);
+
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].points.iter().all(|point| point[0].abs() <= 20.0 && point[2] == 10.0));
+        assert!(kept[0].points.len() > 10);
     }
 
     #[test]

@@ -129,7 +129,7 @@ pub fn bare_ground(relief: &Relief, area: &Area, keep: &Area, origin: [f64; 3]) 
         .map(|(row, column)| {
             let x = west + (east - west) * column as f64 / (columns - 1) as f64;
             let y = north - (north - south) * row as f64 / (rows - 1) as f64;
-            let ground = relief.ground.at(x, y);
+            let ground = relief.ground.smooth_at(x, y);
             let height = if ground.is_nan() { relief.lowest } else { ground };
             ((height - origin[2]) * 100.0).round() as i32
         })
@@ -342,7 +342,12 @@ pub fn build(
 
     for chimney in &relief.chimneys {
         if keep.contains(chimney.low[0], chimney.low[1]) {
-            props::add_chimney(&mut mesh, chimney, origin);
+            let middle = [
+                (chimney.low[0] + chimney.high[0]) / 2.0,
+                (chimney.low[1] + chimney.high[1]) / 2.0,
+            ];
+            let masonry = relief.facade_at(middle[0], middle[1]);
+            props::add_chimney(&mut mesh, chimney, masonry, origin);
         }
     }
     for lamp in &relief.lamps {

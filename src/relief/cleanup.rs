@@ -164,6 +164,8 @@ pub(super) fn clear_vehicles(
     }
 }
 
+const SPILL_REACH: i32 = 4;
+
 pub(super) fn cut_to_outlines(surface: &mut Grid, buildings: &Grid) {
     let step = surface.cell_size();
     let around = |x: f64, y: f64, reach: i32| {
@@ -178,10 +180,10 @@ pub(super) fn cut_to_outlines(surface: &mut Grid, buildings: &Grid) {
             let z = surface.at(x, y);
             let building = buildings.at(x, y);
             if building.is_nan() {
-                if around(x, y, 2).all(|(nx, ny)| buildings.at(nx, ny).is_nan()) {
+                if around(x, y, SPILL_REACH).all(|(nx, ny)| buildings.at(nx, ny).is_nan()) {
                     return None;
                 }
-                let street = around(x, y, 3)
+                let street = around(x, y, SPILL_REACH + 1)
                     .filter(|&(nx, ny)| buildings.at(nx, ny).is_nan())
                     .map(|(nx, ny)| surface.at(nx, ny))
                     .fold(f64::NAN, f64::min);
@@ -243,6 +245,35 @@ mod tests {
 
         assert!(relief.surface.at(5.75, 0.25) < 0.1);
         assert!((relief.surface.at(-4.75, 0.25) - 10.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_roof_spilling_a_meter_and_a_half_over_the_street_is_cut_back_onto_its_outline() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let photo = RgbImage::from_pixel(100, 100, Rgb([128, 128, 128]));
+        let mut points = Vec::new();
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                let roof = x > -5.0 && x < 6.5 && y.abs() < 5.0;
+                let (z, class) = if roof { (10.0, 6) } else { (0.0, 2) };
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
+            }
+        }
+        let buildings = [Building {
+            rings: vec![vec![[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0], [-5.0, -5.0]]],
+            ..Building::default()
+        }];
+
+        let relief = Relief::measure(&points, &photo, &buildings, &area);
+
+        assert!(relief.surface.at(5.75, 0.25) < 0.1);
+        assert!(relief.surface.at(6.25, 0.25) < 0.1);
+        assert!((relief.surface.at(4.75, 0.25) - 10.0).abs() < 0.01);
     }
 
     #[test]
