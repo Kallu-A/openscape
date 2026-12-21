@@ -79,6 +79,10 @@ pub(super) fn distance_to_segment(point: [f64; 2], from: [f64; 2], to: [f64; 2])
     (from[0] + share * along[0] - point[0]).hypot(from[1] + share * along[1] - point[1])
 }
 
+const PARKED_ROW_AREA: f64 = 120.0;
+const VEHICLE_WIDTH: f64 = 3.0;
+const VEHICLE_EDGE_CELLS: usize = 2;
+
 pub(super) fn clear_vehicles(
     surface: &mut Grid,
     loose: &Grid,
@@ -150,17 +154,34 @@ pub(super) fn clear_vehicles(
             .map(|&index| heights[index])
             .fold(f64::NEG_INFINITY, f64::max)
             - street;
-        let vehicle = (3.0..=30.0).contains(&area)
-            && width.max(depth) <= 8.0
-            && area / (width * depth) >= 0.3
-            && (0.4..=3.5).contains(&lift);
-        if vehicle {
-            cleared.extend(blob);
+        let one_vehicle = area <= 30.0 && width.max(depth) <= 8.0 && area / (width * depth) >= 0.3;
+        let parked_row = area <= PARKED_ROW_AREA && area / width.hypot(depth) <= VEHICLE_WIDTH;
+        let vehicle = area >= 3.0 && (one_vehicle || parked_row) && (0.4..=3.5).contains(&lift);
+        if !vehicle {
+            continue;
         }
+        let mut edge = blob.clone();
+        for _ in 0..VEHICLE_EDGE_CELLS {
+            edge = edge
+                .iter()
+                .flat_map(|&index| neighbors(index))
+                .filter(|&neighbor| {
+                    let (x, y) = cells[neighbor];
+                    !seen[neighbor] && buildings.at(x, y).is_nan() && heights[neighbor] > street + 0.3
+                })
+                .collect();
+            edge.sort_unstable();
+            edge.dedup();
+            for &index in &edge {
+                seen[index] = true;
+            }
+            blob.extend(&edge);
+        }
+        cleared.extend(blob.into_iter().map(|index| (index, street)));
     }
-    for index in cleared {
+    for (index, street) in cleared {
         let (x, y) = cells[index];
-        surface.set(x, y, f64::NAN);
+        surface.set(x, y, street);
     }
 }
 
@@ -383,5 +404,38 @@ mod tests {
         assert!(relief.surface.at(-4.0, -3.0).abs() < 0.1);
         assert!((relief.surface.at(6.0, -3.0) - 1.5).abs() < 0.01);
         assert!((relief.surface.at(-3.0, 3.1) - 0.8).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_row_of_parked_cars_is_flattened_whole_even_where_its_edge_is_not_classed_unclassified() {
+        let area = Area::around(0.0, 0.0, 10.0);
+        let photo = RgbImage::from_pixel(100, 100, Rgb([128, 128, 128]));
+        let mut points = Vec::new();
+        for i in 0..80 {
+            for j in 0..80 {
+                let x = -10.0 + (i as f64 + 0.5) * 0.25;
+                let y = -10.0 + (j as f64 + 0.5) * 0.25;
+                let parked = (3.0..5.0).contains(&x) && y.abs() < 8.0;
+                let (z, class) = match (parked, x >= 4.5) {
+                    (true, false) => (1.5, 1),
+                    (true, true) => (1.5, 64),
+                    _ => (0.0, 2),
+                };
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
+            }
+        }
+
+        let mut relief = Relief::measure(&points, &photo, &[], &area);
+        relief.flatten_vehicles(&[Street {
+            name: "Rue du Test".to_string(),
+            line: vec![[0.0, -10.0], [0.0, 10.0]],
+            width: Some(6.0),
+        }]);
+
+        assert!(relief.surface.at(3.75, 0.0).abs() < 0.1);
+        assert!(relief.surface.at(4.75, 0.0).abs() < 0.1);
     }
 }

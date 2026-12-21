@@ -13,7 +13,7 @@ use image::RgbImage;
 use rayon::prelude::*;
 
 const USUAL_ROADWAY: f64 = 5.0;
-const PARKING_LANE: f64 = 1.5;
+const PARKING_LANE: f64 = 5.0;
 
 pub struct Lamp {
     pub x: f64,
