@@ -647,6 +647,9 @@ fn make_part(
     mesh.latitude = place.latitude;
     mesh.longitude = place.longitude;
     mesh.history = old_photos;
+    if !mesh.history.is_empty() {
+        mesh.bare = Some(mesh::bare_ground(&relief, area, keep, origin));
+    }
     mesh.photo_area = [
         (area.min_x - origin[0]) as f32,
         (area.min_y - origin[1]) as f32,

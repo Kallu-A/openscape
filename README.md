@@ -37,9 +37,9 @@ What each country gives today:
 | Photo, facades, trees, water, street names, tram and train | yes | yes |
 | Roof textures, night, winter, solar potential | yes | yes |
 | Prices | yes | no |
-| Age and Time travel | yes | no |
+| Age | yes | no |
 | Energy | yes | no |
-| Photos of the past (`--history`) | 1950-1965, 1965-1980, 1980-1995 | no |
+| Photos of the past (`--history`, viewer: Time travel) | 1950-1965, 1965-1980, 1980-1995 | no |
 
 The sources behind it:
 
@@ -67,7 +67,7 @@ The credits land in the files. OpenStreetMap is read through the public Overpass
 - Trees are models, not their real shape: close trees in a row can merge into one.
 - Where a building outline and the LiDAR roof edge disagree by more than a meter, the steps stay.
 - The roof lean on the aerial photo is measured once for the whole square (once per tile with `--tiles`): where the photo is stitched from two flights, part of the roofs keep a small offset.
-- Time travel takes away the buildings put up since (each wall knows its building) and leaves out today's trees, but cannot bring back the buildings pulled down or the trees of the time: they only show flat on the old photo.
+- Time travel does not rebuild the past in 3D: it lays the old aerial photo flat on the bare ground, without today's buildings and trees, and Today brings the scene back as it was.
 - Solar figures are for a clear-sky year: they compare roofs rather than promise a yield.
 - In one piece, large squares get heavy fast: about 1.4 million points for `--radius 100` in a city center, 12 million for `--radius 300`. With `--tiles` only one tile is held at a time.
 
@@ -91,6 +91,6 @@ The scenes it writes carry the credit their data asks for (see [Countries](#coun
 | `--tiles` | on above a 500 m radius | Build and write the scene tile by tile, with a `scene.json` the viewer loads progressively |
 | `--tile-size <meters>` | `200` | Side of a tile, a multiple of 10 |
 | `--roof-textures` | | Cover the roofs with a clean texture of their material instead of the aerial photo |
-| `--history` | | Also keep the aerial photos of the past, for the viewer's Time travel (France) |
+| `--history` | | Also keep the aerial photos of the past and the bare ground under the buildings, for the viewer's Time travel (France) |
 | `--no-cache` | | Download everything again instead of reusing the cache (`$OPENSCAPE_CACHE`, or `openscape` in the user cache folder) |
 | `-h`, `--help` / `-V`, `--version` | | Show the help or the version |

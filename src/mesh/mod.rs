@@ -42,7 +42,6 @@ pub struct Mesh {
     pub lamps: Vec<[f32; 3]>,
     pub lamp_heads: Vec<u32>,
     pub crowns: Vec<Crown>,
-    pub trees: Vec<[u32; 2]>,
     pub streets: Vec<overlays::StreetLine>,
     pub railways: Vec<overlays::RailLine>,
     pub waters: Vec<overlays::WaterSurface>,
@@ -50,6 +49,7 @@ pub struct Mesh {
     pub history: Vec<(String, RgbImage)>,
     pub photo_area: [f32; 4],
     pub solar_ideal: f32,
+    pub bare: Option<Bare>,
     pub horizon: Option<Horizon>,
     pub origin: [f64; 3],
     pub latitude: f64,
@@ -102,11 +102,47 @@ pub struct FacadeSurface {
     pub uvs: Vec<[f32; 2]>,
     pub colors: Vec<[f32; 3]>,
     pub triangles: Vec<[u32; 3]>,
-    pub owners: Vec<u16>,
 }
 
 const LAMP_REACH: f32 = 9.0;
+const BARE_STEP: f64 = 2.0;
 const LAMP_HEAD_VERTICES: u32 = 24;
+
+pub struct Bare {
+    pub west: f32,
+    pub east: f32,
+    pub south: f32,
+    pub north: f32,
+    pub columns: usize,
+    pub heights: Vec<i32>,
+}
+
+pub fn bare_ground(relief: &Relief, area: &Area, keep: &Area, origin: [f64; 3]) -> Bare {
+    let west = area.min_x.max(keep.min_x);
+    let east = area.max_x.min(keep.max_x);
+    let south = area.min_y.max(keep.min_y);
+    let north = area.max_y.min(keep.max_y);
+    let columns = ((east - west) / BARE_STEP).ceil().max(1.0) as usize + 1;
+    let rows = ((north - south) / BARE_STEP).ceil().max(1.0) as usize + 1;
+    let heights = (0..rows)
+        .flat_map(|row| (0..columns).map(move |column| (row, column)))
+        .map(|(row, column)| {
+            let x = west + (east - west) * column as f64 / (columns - 1) as f64;
+            let y = north - (north - south) * row as f64 / (rows - 1) as f64;
+            let ground = relief.ground.at(x, y);
+            let height = if ground.is_nan() { relief.lowest } else { ground };
+            ((height - origin[2]) * 100.0).round() as i32
+        })
+        .collect();
+    Bare {
+        west: (west - origin[0]) as f32,
+        east: (east - origin[0]) as f32,
+        south: (south - origin[1]) as f32,
+        north: (north - origin[1]) as f32,
+        columns,
+        heights,
+    }
+}
 
 pub fn build(
     relief: &Relief,
@@ -242,16 +278,11 @@ pub fn build(
         origin,
         ..Mesh::default()
     };
-    let mut owners = vec![0_u16; buildings.len()];
-    for (position, footprint) in mesh.footprints.iter().enumerate() {
-        owners[footprint.building] = u16::try_from(position + 1).unwrap_or(0);
-    }
     let walls = Walls {
         relief,
         outlines: &outlines,
         styles: &styles,
         bases: &bases,
-        owners: &owners,
         corners: &corners,
         placed: &placed,
         origin,
@@ -330,9 +361,7 @@ pub fn build(
             .flat_map(|i| (-4..=4).map(move |j| (i as f64 * reach / 4.0, j as f64 * reach / 4.0)))
             .map(|(dx, dy)| photo_color(photo, area, photo_x + dx, photo_y + dy))
             .collect();
-        let first = mesh.painted_positions.len() as u32;
         props::add_tree(&mut mesh, &tree, props::leafy(median(&samples)), origin);
-        mesh.trees.push([first, mesh.painted_positions.len() as u32]);
     }
     mesh
 }
@@ -358,6 +387,42 @@ mod tests {
     use crate::facades::Openings;
     use crate::scene::LidarPoint;
     use image::Rgb;
+
+    #[test]
+    fn the_bare_ground_follows_the_terrain_under_the_buildings_over_the_kept_square() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let outline = vec![vec![[-6.0, -6.0], [6.0, -6.0], [6.0, 6.0], [-6.0, 6.0], [-6.0, -6.0]]];
+        let mut points = Vec::new();
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                let (z, class) = if x.abs() < 6.0 && y.abs() < 6.0 { (10.0, 6) } else { (0.0, 2) };
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
+            }
+        }
+        let photo = RgbImage::from_pixel(160, 160, Rgb([200, 200, 200]));
+        let buildings = [Building {
+            rings: outline,
+            ..Building::default()
+        }];
+        let relief = Relief::measure(&points, &photo, &buildings, &area);
+        let keep = Area {
+            min_x: -10.0,
+            min_y: f64::NEG_INFINITY,
+            max_x: f64::INFINITY,
+            max_y: f64::INFINITY,
+        };
+
+        let bare = bare_ground(&relief, &area, &keep, [0.0, 0.0, relief.lowest]);
+
+        assert_eq!((bare.west, bare.east, bare.south, bare.north), (-10.0, 20.0, -20.0, 20.0));
+        assert_eq!(bare.heights.len(), bare.columns * 21);
+        assert!(bare.heights.iter().all(|&height| height.abs() < 50));
+    }
 
     fn walls(mesh: &Mesh) -> Vec<[f32; 3]> {
         mesh.facades
@@ -468,14 +533,6 @@ mod tests {
         assert!(!zinc.is_empty() && zinc.iter().all(|&z| z > 8.9));
         assert!(heights(Openings::Entrance).iter().any(|&z| z < 1.0));
         assert!(heights(Openings::Windows).iter().all(|&z| z > 2.99));
-        assert!(mesh.facades.iter().all(|facade| facade.owners.len() == facade.positions.len()));
-        assert!(
-            mesh.facades
-                .iter()
-                .filter(|facade| facade.look.openings == Openings::Windows)
-                .flat_map(|facade| &facade.owners)
-                .all(|&owner| owner == 1)
-        );
     }
 
     #[test]
