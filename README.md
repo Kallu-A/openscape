@@ -92,5 +92,6 @@ The scenes it writes carry the credit their data asks for (see [Countries](#coun
 | `--tile-size <meters>` | `200` | Side of a tile, a multiple of 10 |
 | `--roof-textures` | | Cover every roof with a clean texture of its material instead of the aerial photo (steep slopes, which the photo cannot show, always get it) |
 | `--history` | | Also keep the aerial photos of the past and the bare ground under the buildings, for the viewer's Time travel (France) |
+| `--game` | | Export for game engines: a plain glTF without the compression extensions, objects at scale 1, and `<name>.collision.glb`, a light mesh of the ground and buildings to use as a collider |
 | `--no-cache` | | Download everything again instead of reusing the cache (`$OPENSCAPE_CACHE`, or `openscape` in the user cache folder) |
 | `-h`, `--help` / `-V`, `--version` | | Show the help or the version |

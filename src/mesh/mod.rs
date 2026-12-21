@@ -8,7 +8,7 @@ mod seasons;
 mod walls;
 
 pub use horizon::horizon;
-pub use rough::rough;
+pub use rough::{collision, rough};
 pub use overlays::{rail_lines, street_lines, water_surfaces};
 
 use crate::building::Building;
@@ -50,6 +50,8 @@ pub struct Mesh {
     pub photo_area: [f32; 4],
     pub solar_ideal: f32,
     pub bare: Option<Bare>,
+    pub collision_positions: Vec<[f32; 3]>,
+    pub collision_triangles: Vec<[u32; 3]>,
     pub horizon: Option<Horizon>,
     pub origin: [f64; 3],
     pub latitude: f64,

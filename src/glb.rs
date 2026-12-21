@@ -15,8 +15,39 @@ const TEXTURE_MARGIN: u32 = 256;
 const PHOTO_QUALITY: u8 = 80;
 const MAX_CHUNK_VERTICES: usize = 65_535;
 
-pub fn write(path: &Path, mesh: &Mesh, photo: &RgbImage) -> io::Result<()> {
-    fs::write(path, glb_bytes(mesh, photo).map_err(io::Error::other)?)
+pub fn write(path: &Path, mesh: &Mesh, photo: &RgbImage, plain: bool) -> io::Result<()> {
+    fs::write(path, glb_bytes(mesh, photo, plain).map_err(io::Error::other)?)
+}
+
+pub fn write_collision(path: &Path, mesh: &Mesh) -> io::Result<()> {
+    fs::write(path, collision_bytes(mesh))
+}
+
+fn collision_bytes(mesh: &Mesh) -> Vec<u8> {
+    let points: Vec<[f32; 3]> = mesh.collision_positions.iter().map(|&position| up_y(position)).collect();
+    let (min, max) = points.iter().fold(([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]), |(min, max), point| {
+        ([0, 1, 2].map(|k| min[k].min(point[k])), [0, 1, 2].map(|k| max[k].max(point[k])))
+    });
+    let mut bin: Vec<u8> = points.iter().flatten().flat_map(|value| value.to_le_bytes()).collect();
+    let positions_length = bin.len();
+    bin.extend(mesh.collision_triangles.iter().flatten().flat_map(|index| index.to_le_bytes()));
+    let document = json!({
+        "asset": { "version": "2.0", "generator": "openscape", "copyright": mesh.provenance.credit },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "name": "collision", "mesh": 0 }],
+        "meshes": [{ "name": "collision", "primitives": [{ "attributes": { "POSITION": 0 }, "indices": 1 }] }],
+        "accessors": [
+            { "bufferView": 0, "componentType": FLOAT, "count": points.len(), "type": "VEC3", "min": min, "max": max },
+            { "bufferView": 1, "componentType": UNSIGNED_INT, "count": mesh.collision_triangles.len() * 3, "type": "SCALAR" },
+        ],
+        "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": positions_length, "target": ARRAY_BUFFER },
+            { "buffer": 0, "byteOffset": positions_length, "byteLength": bin.len() - positions_length, "target": ELEMENT_ARRAY_BUFFER },
+        ],
+        "buffers": [{ "byteLength": bin.len() }],
+    });
+    container(document, bin)
 }
 
 struct Surface<'a> {
@@ -177,6 +208,8 @@ const ELEMENT_ARRAY_BUFFER: u32 = 34963;
 const SHORT: u32 = 5122;
 const UNSIGNED_BYTE: u32 = 5121;
 const UNSIGNED_SHORT: u32 = 5123;
+const UNSIGNED_INT: u32 = 5125;
+const FLOAT: u32 = 5126;
 const LINEAR: u32 = 9729;
 const LINEAR_MIPMAP_LINEAR: u32 = 9987;
 const CLAMP_TO_EDGE: u32 = 33071;
@@ -194,6 +227,7 @@ struct Document {
     materials: Vec<Value>,
     primitives: Vec<Value>,
     landscape: Vec<Value>,
+    plain: bool,
 }
 
 impl Document {
@@ -273,39 +307,60 @@ impl Document {
             if triangles.is_empty() {
                 continue;
             }
-            let bytes: Vec<u8> = quantized
-                .iter()
-                .flat_map(|position| {
-                    position
-                        .iter()
-                        .flat_map(|value| value.to_le_bytes())
-                        .chain([0, 0])
-                })
-                .collect();
-            let view = self.view(&bytes, Some(ARRAY_BUFFER), Some(8));
-            let position = self.accessor(json!({
-                "bufferView": view, "componentType": SHORT, "count": count, "type": "VEC3", "min": min, "max": max,
-            }));
+            let position = if self.plain {
+                let points: Vec<[f32; 3]> = chunk.vertices.iter().map(|&vertex| up_y(surface.positions[vertex])).collect();
+                let (low, high) = points.iter().fold(([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]), |(low, high), point| {
+                    ([0, 1, 2].map(|k| low[k].min(point[k])), [0, 1, 2].map(|k| high[k].max(point[k])))
+                });
+                let bytes: Vec<u8> = points.iter().flatten().flat_map(|value| value.to_le_bytes()).collect();
+                let view = self.view(&bytes, Some(ARRAY_BUFFER), None);
+                self.accessor(json!({
+                    "bufferView": view, "componentType": FLOAT, "count": count, "type": "VEC3", "min": low, "max": high,
+                }))
+            } else {
+                let bytes: Vec<u8> = quantized
+                    .iter()
+                    .flat_map(|position| {
+                        position
+                            .iter()
+                            .flat_map(|value| value.to_le_bytes())
+                            .chain([0, 0])
+                    })
+                    .collect();
+                let view = self.view(&bytes, Some(ARRAY_BUFFER), Some(8));
+                self.accessor(json!({
+                    "bufferView": view, "componentType": SHORT, "count": count, "type": "VEC3", "min": min, "max": max,
+                }))
+            };
             let mut attributes = json!({ "POSITION": position });
 
             let mut base_color = None;
             if let (Some(uvs), Some((low, span))) = (surface.uvs, uv_range) {
                 let chunk_uvs: Vec<[f32; 2]> =
                     chunk.vertices.iter().map(|&vertex| uvs[vertex]).collect();
-                let bytes: Vec<u8> = chunk_uvs
-                    .iter()
-                    .flat_map(|uv| {
-                        [0, 1].map(|k| (((uv[k] - low[k]) / span[k]) * 65_535.0).round() as u16)
-                    })
-                    .flat_map(|value| value.to_le_bytes())
-                    .collect();
-                let view = self.view(&bytes, Some(ARRAY_BUFFER), None);
-                attributes["TEXCOORD_0"] = json!(self.accessor(json!({
-                    "bufferView": view, "componentType": UNSIGNED_SHORT, "normalized": true, "count": count, "type": "VEC2",
-                })));
-                base_color = surface.texture.map(|texture| {
-                    json!({ "index": texture, "extensions": { "KHR_texture_transform": { "offset": low, "scale": span } } })
-                });
+                if self.plain {
+                    let bytes: Vec<u8> = chunk_uvs.iter().flatten().flat_map(|value| value.to_le_bytes()).collect();
+                    let view = self.view(&bytes, Some(ARRAY_BUFFER), None);
+                    attributes["TEXCOORD_0"] = json!(self.accessor(json!({
+                        "bufferView": view, "componentType": FLOAT, "count": count, "type": "VEC2",
+                    })));
+                    base_color = surface.texture.map(|texture| json!({ "index": texture }));
+                } else {
+                    let bytes: Vec<u8> = chunk_uvs
+                        .iter()
+                        .flat_map(|uv| {
+                            [0, 1].map(|k| (((uv[k] - low[k]) / span[k]) * 65_535.0).round() as u16)
+                        })
+                        .flat_map(|value| value.to_le_bytes())
+                        .collect();
+                    let view = self.view(&bytes, Some(ARRAY_BUFFER), None);
+                    attributes["TEXCOORD_0"] = json!(self.accessor(json!({
+                        "bufferView": view, "componentType": UNSIGNED_SHORT, "normalized": true, "count": count, "type": "VEC2",
+                    })));
+                    base_color = surface.texture.map(|texture| {
+                        json!({ "index": texture, "extensions": { "KHR_texture_transform": { "offset": low, "scale": span } } })
+                    });
+                }
             }
             if let Some(colors) = surface.colors {
                 let bytes: Vec<u8> = chunk
@@ -372,10 +427,11 @@ impl Document {
             .enumerate()
             .map(|(index, mesh)| json!({ "name": mesh["name"], "children": [holders + index] }))
             .collect();
+        let scale = if self.plain { 1.0 } else { scale };
         nodes.extend(meshes.iter().enumerate().map(|(index, mesh)| {
             json!({ "name": format!("{} mesh", mesh["name"].as_str().unwrap_or_default()), "mesh": index, "scale": [scale, scale, scale] })
         }));
-        let document = json!({
+        let mut document = json!({
             "asset": { "version": "2.0", "generator": "openscape", "copyright": credit },
             "extensionsUsed": ["KHR_materials_unlit", "KHR_mesh_quantization", "KHR_texture_transform"],
             "extensionsRequired": ["KHR_mesh_quantization", "KHR_texture_transform"],
@@ -394,24 +450,36 @@ impl Document {
             "bufferViews": self.buffer_views,
             "buffers": [{ "byteLength": self.bin.len() }],
         });
-        let mut json = document.to_string().into_bytes();
-        while !json.len().is_multiple_of(4) {
-            json.push(b' ');
+        if self.plain {
+            document["extensionsUsed"] = json!(["KHR_materials_unlit"]);
+            if let Some(fields) = document.as_object_mut() {
+                fields.remove("extensionsRequired");
+            }
         }
-
-        let total = 12 + 8 + json.len() + 8 + self.bin.len();
-        let mut glb = Vec::with_capacity(total);
-        glb.extend_from_slice(b"glTF");
-        glb.extend_from_slice(&2u32.to_le_bytes());
-        glb.extend_from_slice(&(total as u32).to_le_bytes());
-        glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
-        glb.extend_from_slice(b"JSON");
-        glb.extend_from_slice(&json);
-        glb.extend_from_slice(&(self.bin.len() as u32).to_le_bytes());
-        glb.extend_from_slice(b"BIN\0");
-        glb.extend_from_slice(&self.bin);
-        glb
+        container(document, self.bin)
     }
+}
+
+fn container(document: Value, mut bin: Vec<u8>) -> Vec<u8> {
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let mut json = document.to_string().into_bytes();
+    while !json.len().is_multiple_of(4) {
+        json.push(b' ');
+    }
+    let total = 12 + 8 + json.len() + 8 + bin.len();
+    let mut glb = Vec::with_capacity(total);
+    glb.extend_from_slice(b"glTF");
+    glb.extend_from_slice(&2u32.to_le_bytes());
+    glb.extend_from_slice(&(total as u32).to_le_bytes());
+    glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"JSON");
+    glb.extend_from_slice(&json);
+    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"BIN\0");
+    glb.extend_from_slice(&bin);
+    glb
 }
 
 fn up_y([east, north, up]: [f32; 3]) -> [f32; 3] {
@@ -515,7 +583,7 @@ fn scene_extras(mesh: &Mesh, eras: &[(String, usize)]) -> Value {
     })
 }
 
-fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError> {
+fn glb_bytes(mesh: &Mesh, photo: &RgbImage, plain: bool) -> Result<Vec<u8>, image::ImageError> {
     let parts = ground_parts(mesh, photo);
     let jpegs: Vec<Result<Vec<u8>, image::ImageError>> =
         parts.par_iter().map(|part| jpeg(&part.photo)).collect();
@@ -546,7 +614,10 @@ fn glb_bytes(mesh: &Mesh, photo: &RgbImage) -> Result<Vec<u8>, image::ImageError
         .map(|(_, photo)| jpeg(&within_texture_limit(photo)))
         .collect();
 
-    let mut document = Document::default();
+    let mut document = Document {
+        plain,
+        ..Document::default()
+    };
     let mut eras = Vec::new();
     for ((era, _), bytes) in mesh.history.iter().zip(old_jpegs) {
         eras.push((era.clone(), document.texture(&bytes?, "image/jpeg", PHOTO_SAMPLER)));
@@ -678,7 +749,7 @@ mod tests {
     fn a_glb_file_starts_with_its_signature_and_states_its_own_length() {
         let (mesh, photo) = square_on(4);
 
-        let glb = glb_bytes(&mesh, &photo).unwrap();
+        let glb = glb_bytes(&mesh, &photo, false).unwrap();
 
         assert_eq!(&glb[0..4], b"glTF");
         assert_eq!(
@@ -692,13 +763,43 @@ mod tests {
     fn the_scene_tells_the_viewer_where_it_is_whether_it_is_night_and_what_each_building_is() {
         let (mesh, photo) = square_on(4);
 
-        let extras = &json_of(&glb_bytes(&mesh, &photo).unwrap())["scenes"][0]["extras"];
+        let extras = &json_of(&glb_bytes(&mesh, &photo, false).unwrap())["scenes"][0]["extras"];
 
         assert_eq!(extras["night"], false);
         assert_eq!(extras["origin"][0], 842_000.0);
         assert_eq!(extras["buildings"][0]["usage"], "Résidentiel");
         assert_eq!(extras["buildings"][0]["ring"][1][0], 10.0);
         assert_eq!(extras["buildings"][0]["top"], 16.0);
+    }
+
+    #[test]
+    fn a_game_export_needs_no_extension_and_keeps_true_meters() {
+        let (mesh, photo) = square_on(4);
+
+        let json = json_of(&glb_bytes(&mesh, &photo, true).unwrap());
+
+        assert!(json.get("extensionsRequired").is_none());
+        assert_eq!(json["extensionsUsed"], json!(["KHR_materials_unlit"]));
+        assert!(json["nodes"].as_array().unwrap().iter().all(|node| node.get("scale").is_none_or(|scale| scale == &json!([1.0, 1.0, 1.0]))));
+        let position = &json["accessors"][json["meshes"][0]["primitives"][0]["attributes"]["POSITION"].as_u64().unwrap() as usize];
+        assert_eq!(position["componentType"], FLOAT);
+        assert_eq!(position["max"][0], 100.0);
+    }
+
+    #[test]
+    fn the_collision_mesh_is_a_bare_triangle_list_a_game_engine_reads_as_a_collider() {
+        let (mut mesh, _) = square_on(4);
+        mesh.collision_positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 2.0]];
+        mesh.collision_triangles = vec![[0, 1, 2]];
+
+        let glb = collision_bytes(&mesh);
+
+        let json = json_of(&glb);
+        assert_eq!(json["nodes"][0]["name"], "collision");
+        assert!(json.get("materials").is_none());
+        assert_eq!(json["accessors"][1]["count"], 3);
+        assert_eq!(json["accessors"][0]["max"][1], 2.0);
+        assert_eq!(glb.len() % 4, 0);
     }
 
     #[test]
@@ -712,7 +813,7 @@ mod tests {
             triangles: vec![[0, 1, 2]],
         });
 
-        let json = json_of(&glb_bytes(&mesh, &photo).unwrap());
+        let json = json_of(&glb_bytes(&mesh, &photo, false).unwrap());
 
         let names: Vec<&str> = json["scenes"][0]["nodes"]
             .as_array()

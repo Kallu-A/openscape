@@ -3,6 +3,7 @@ use crate::relief::Relief;
 use crate::scene::Area;
 
 const ROUGH_CELL: f64 = 2.0;
+const COLLISION_CELL: f64 = 1.0;
 
 pub fn rough(relief: &Relief, area: &Area, square: &Area, origin: [f64; 3]) -> Mesh {
     let count = |low: f64, high: f64| ((high - low) / ROUGH_CELL).ceil().max(1.0) as usize + 1;
@@ -43,6 +44,29 @@ pub fn rough(relief: &Relief, area: &Area, square: &Area, origin: [f64; 3]) -> M
         }
     }
     mesh
+}
+
+pub fn collision(relief: &Relief, square: &Area, origin: [f64; 3]) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
+    let count = |low: f64, high: f64| ((high - low) / COLLISION_CELL).ceil().max(1.0) as usize + 1;
+    let (columns, rows) = (count(square.min_x, square.max_x), count(square.min_y, square.max_y));
+    let at = |index: usize, low: f64, high: f64| (low + index as f64 * COLLISION_CELL).min(high);
+    let positions = (0..rows)
+        .flat_map(|row| (0..columns).map(move |column| (row, column)))
+        .map(|(row, column)| {
+            let (x, y) = (at(column, square.min_x, square.max_x), at(row, square.min_y, square.max_y));
+            let height = relief.surface.at(x, y);
+            local([x, y, if height.is_nan() { origin[2] } else { height }], origin)
+        })
+        .collect();
+    let corner = |column: usize, row: usize| (row * columns + column) as u32;
+    let triangles = (0..rows - 1)
+        .flat_map(|row| (0..columns - 1).map(move |column| (row, column)))
+        .flat_map(|(row, column)| {
+            let [a, b, c, d] = [corner(column, row), corner(column + 1, row), corner(column + 1, row + 1), corner(column, row + 1)];
+            [[a, b, c], [a, c, d]]
+        })
+        .collect();
+    (positions, triangles)
 }
 
 #[cfg(test)]
@@ -93,5 +117,10 @@ mod tests {
                 .iter()
                 .all(|uv| uv.iter().all(|&value| (0.12..=0.88).contains(&value)))
         );
+
+        let (positions, triangles) = collision(&relief, &square, [0.0, 0.0, 100.0]);
+        assert_eq!(positions.len(), 31 * 31);
+        assert_eq!(triangles.len(), 30 * 30 * 2);
+        assert!(positions.iter().any(|position| position[2] > 11.0));
     }
 }

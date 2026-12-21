@@ -103,6 +103,10 @@ struct Args {
     /// which the viewer can lay on the scene instead of today's
     #[arg(long)]
     history: bool,
+    /// Export for game engines: a plain glTF without the compression extensions, and next to it
+    /// <name>.collision.glb, a light mesh of the ground and buildings to use as a collider
+    #[arg(long)]
+    game: bool,
     /// Download everything again instead of reusing what earlier runs kept
     /// (kept in $OPENSCAPE_CACHE, or the user cache folder under openscape)
     #[arg(long)]
@@ -247,17 +251,12 @@ fn run(country: &dyn Country, args: &Args) -> Result<()> {
     };
     points.finish()?;
     progress::finish_plan();
-    report(
-        country,
-        args,
-        &place,
-        &tally,
-        started.elapsed(),
-        vec![
-            (output, "points, for point cloud tools".to_string()),
-            (mesh_output, mesh_use),
-        ],
-    );
+    let mut files = vec![(output, "points, for point cloud tools".to_string())];
+    if args.game && !tiles {
+        files.push((mesh_output.with_extension("collision.glb"), "collision mesh, for game engines".to_string()));
+    }
+    files.insert(1, (mesh_output, mesh_use));
+    report(country, args, &place, &tally, started.elapsed(), files);
     Ok(())
 }
 
@@ -290,6 +289,7 @@ fn report(
         (args.winter, "winter"),
         (args.roof_textures, "roof textures"),
         (args.history, "photos of the past"),
+        (args.game, "game export"),
         (args.no_horizon, "no landscape"),
     ]
     .iter()
@@ -409,7 +409,11 @@ fn write_scene(
     }
     let photo = set_time_and_season(&mut mesh, photo, args);
     step("writing the GLB", SHARE_WRITING, || {
-        Ok(glb::write(path, &mesh, &photo)?)
+        glb::write(path, &mesh, &photo, args.game)?;
+        if args.game {
+            glb::write_collision(&path.with_extension("collision.glb"), &mesh)?;
+        }
+        Ok(())
     })?;
     Ok(tally)
 }
@@ -493,8 +497,12 @@ fn write_tiles(
         let rough_file = format!("tile_{column}_{row}.rough.glb");
         let file = format!("tile_{column}_{row}.glb");
         step("writing the tile", SHARE_WRITING, || {
-            glb::write(&folder.join(&rough_file), &rough, &small)?;
-            Ok(glb::write(&folder.join(&file), &mesh, &photo)?)
+            glb::write(&folder.join(&rough_file), &rough, &small, args.game)?;
+            glb::write(&folder.join(&file), &mesh, &photo, args.game)?;
+            if args.game {
+                glb::write_collision(&folder.join(format!("tile_{column}_{row}.collision.glb")), &mesh)?;
+            }
+            Ok(())
         })?;
         let center = [
             ((low[0] + high[0]) / 2.0 - place.x) as f32,
@@ -523,7 +531,7 @@ fn write_tiles(
                 ..Mesh::default()
             };
             let no_photo = set_time_and_season(&mut around, RgbImage::new(1, 1), args);
-            glb::write(&folder.join("horizon.glb"), &around, &no_photo)?;
+            glb::write(&folder.join("horizon.glb"), &around, &no_photo, args.game)?;
             json!("horizon.glb")
         }
         None => Value::Null,
@@ -649,6 +657,9 @@ fn make_part(
     };
     mesh.streets = mesh::street_lines(&streets, &relief, origin, &within);
     mesh.railways = mesh::rail_lines(&railways, &relief, origin, &within);
+    if args.game {
+        (mesh.collision_positions, mesh.collision_triangles) = mesh::collision(&relief, &within, origin);
+    }
     mesh.waters = mesh::water_surfaces(&relief, origin, keep);
     mesh.latitude = place.latitude;
     mesh.longitude = place.longitude;
@@ -844,6 +855,7 @@ mod tests {
             tile_size: 50.0,
             roof_textures: true,
             history: false,
+            game: false,
             no_cache: true,
         }
     }
