@@ -1,6 +1,7 @@
 mod ground;
 mod horizon;
 mod props;
+mod roof_edges;
 mod overlays;
 mod roof_covers;
 mod rough;
@@ -172,7 +173,8 @@ pub fn build(
     let cell_columns = kept_cells(keep.min_x, keep.max_x, corners[0][0], columns - 1);
     let cell_rows = kept_cells(keep.min_y, keep.max_y, corners[0][1], surface.rows() - 1);
 
-    let outlines = Outlines::new(buildings);
+    let mut outlines = Outlines::new(buildings);
+    outlines.add_roof_edges(roof_edges::traced(relief));
     let styles: Vec<Style> = buildings
         .iter()
         .map(|building| Style::of(Some(building)))
@@ -549,6 +551,94 @@ mod tests {
         assert!(!zinc.is_empty() && zinc.iter().all(|&z| z > 8.9));
         assert!(facade_heights(&mesh, Openings::Entrance).iter().any(|&z| z < 1.0));
         assert!(facade_heights(&mesh, Openings::Windows).iter().all(|&z| z > 2.99));
+    }
+
+    #[test]
+    fn an_eave_falling_in_two_short_steps_next_to_its_outline_becomes_a_wall_instead_of_a_stretched_photo() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let mut points = Vec::new();
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                let (z, class) = if x.abs() < 6.0 && y.abs() < 6.0 {
+                    (2.4, 6)
+                } else if (6.0..6.5).contains(&x) && y.abs() < 6.0 {
+                    (1.2, 1)
+                } else {
+                    (0.0, 2)
+                };
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
+            }
+        }
+        let photo = RgbImage::from_pixel(160, 160, Rgb([200, 200, 200]));
+        let shed = Building {
+            rings: vec![vec![[-6.0, -6.0], [6.0, -6.0], [6.0, 6.0], [-6.0, 6.0], [-6.0, -6.0]]],
+            kind: Kind::Home,
+            ..Building::default()
+        };
+        let buildings = [shed];
+
+        let relief = Relief::measure(&points, &photo, &buildings, &area);
+        let mesh = build(
+            &relief,
+            &photo,
+            &buildings,
+            &area,
+            [0.0, 0.0, relief.lowest],
+            &Area::EVERYWHERE,
+            false,
+        );
+
+        assert!(
+            mesh.facades
+                .iter()
+                .flat_map(|facade| &facade.positions)
+                .any(|position| position[0] > 5.5 && position[1].abs() < 4.0)
+        );
+    }
+
+    #[test]
+    fn a_diagonal_roof_edge_without_a_recorded_outline_stands_as_one_straight_wall_instead_of_steps() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let mut points = Vec::new();
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                let (z, class) = if x + y < 0.0 { (8.0, 6) } else { (0.0, 2) };
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
+            }
+        }
+        let photo = RgbImage::from_pixel(160, 160, Rgb([200, 200, 200]));
+
+        let relief = Relief::measure(&points, &photo, &[], &area);
+        let mesh = build(
+            &relief,
+            &photo,
+            &[],
+            &area,
+            [0.0, 0.0, relief.lowest],
+            &Area::EVERYWHERE,
+            false,
+        );
+
+        let across: Vec<f32> = mesh
+            .facades
+            .iter()
+            .flat_map(|facade| &facade.positions)
+            .map(|position| position[0] + position[1])
+            .collect();
+        assert!(!across.is_empty());
+        let spread = across.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+            - across.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!(spread < 0.1, "the wall wanders {spread} m off a straight line");
     }
 
     #[test]

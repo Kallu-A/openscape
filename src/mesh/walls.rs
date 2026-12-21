@@ -12,6 +12,8 @@ const INNER_FACADE_FLOORS: f64 = 1.5;
 const EAVE_INSET: f64 = 0.75;
 const WALL_STEP: f64 = 1.5;
 const ROOF_STEP: f64 = 3.0;
+const EDGE_STEP: f64 = 0.8;
+const EDGE_REACH: f64 = 1.5;
 const OUTLINE_REACH: f64 = 1.0;
 const EAVE_REACH: i32 = 4;
 
@@ -44,7 +46,17 @@ impl Walls<'_> {
                 .outlines
                 .distance([middle[0], middle[1]])
                 .is_none_or(|distance| distance > OUTLINE_REACH);
-        let step = if inside_one_roof { ROOF_STEP } else { WALL_STEP };
+        let near_outline = self
+            .outlines
+            .distance([middle[0], middle[1]])
+            .is_some_and(|distance| distance < EDGE_REACH);
+        let step = if inside_one_roof {
+            ROOF_STEP
+        } else if near_outline {
+            EDGE_STEP
+        } else {
+            WALL_STEP
+        };
 
         let wall = (rise > step).then(|| {
             let [x, y, _] = corners[quad[highest]];
