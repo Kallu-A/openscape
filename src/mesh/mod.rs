@@ -485,8 +485,7 @@ mod tests {
         assert!(light_at(0.75) < light_at(8.75) - 0.1);
     }
 
-    #[test]
-    fn a_step_inside_the_roof_is_clad_in_zinc_while_the_street_facades_get_a_door_and_windows() {
+    fn stepped_block(high_side: f64) -> Mesh {
         let area = Area::around(0.0, 0.0, 20.0);
         let outline = vec![vec![
             [-6.0, -6.0],
@@ -502,7 +501,7 @@ mod tests {
                 let y = -20.0 + (j as f64 + 0.5) * 0.25;
                 let inside = x.abs() < 6.0 && y.abs() < 6.0;
                 let (z, class) = match (inside, x < 0.0) {
-                    (true, true) => (15.0, 6),
+                    (true, true) => (high_side, 6),
                     (true, false) => (9.0, 6),
                     _ => (0.0, 2),
                 };
@@ -523,7 +522,7 @@ mod tests {
         let buildings = [flats];
 
         let relief = Relief::measure(&points, &photo, &buildings, &area);
-        let mesh = build(
+        build(
             &relief,
             &photo,
             &buildings,
@@ -531,19 +530,33 @@ mod tests {
             [0.0, 0.0, relief.lowest],
             &Area::EVERYWHERE,
             false,
-        );
+        )
+    }
 
-        let heights = |openings: Openings| -> Vec<f32> {
-            mesh.facades
-                .iter()
-                .filter(|facade| facade.look.openings == openings)
-                .flat_map(|facade| facade.positions.iter().map(|position| position[2]))
-                .collect()
-        };
-        let zinc = heights(Openings::Zinc);
+    fn facade_heights(mesh: &Mesh, openings: Openings) -> Vec<f32> {
+        mesh.facades
+            .iter()
+            .filter(|facade| facade.look.openings == openings)
+            .flat_map(|facade| facade.positions.iter().map(|position| position[2]))
+            .collect()
+    }
+
+    #[test]
+    fn a_step_inside_the_roof_is_clad_in_zinc_while_the_street_facades_get_a_door_and_windows() {
+        let mesh = stepped_block(13.0);
+
+        let zinc = facade_heights(&mesh, Openings::Zinc);
         assert!(!zinc.is_empty() && zinc.iter().all(|&z| z > 8.9));
-        assert!(heights(Openings::Entrance).iter().any(|&z| z < 1.0));
-        assert!(heights(Openings::Windows).iter().all(|&z| z > 2.99));
+        assert!(facade_heights(&mesh, Openings::Entrance).iter().any(|&z| z < 1.0));
+        assert!(facade_heights(&mesh, Openings::Windows).iter().all(|&z| z > 2.99));
+    }
+
+    #[test]
+    fn a_part_rising_floors_above_the_rest_of_its_outline_gets_windows_instead_of_zinc() {
+        let mesh = stepped_block(15.0);
+
+        assert!(facade_heights(&mesh, Openings::Zinc).is_empty());
+        assert!(facade_heights(&mesh, Openings::Windows).iter().any(|&z| z > 12.0));
     }
 
     #[test]

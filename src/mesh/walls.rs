@@ -8,6 +8,7 @@ use crate::relief::Relief;
 const CORNICE: f64 = 0.5;
 const NARROWEST_WINDOWED_WALL: f64 = 1.8;
 const HIGHEST_STREET_FOOT: f64 = 4.0;
+const INNER_FACADE_FLOORS: f64 = 1.5;
 const EAVE_INSET: f64 = 0.75;
 const WALL_STEP: f64 = 1.5;
 const ROOF_STEP: f64 = 3.0;
@@ -83,7 +84,7 @@ impl Walls<'_> {
                     )
                 }
                 _ => (
-                    [0.0, 0.0],
+                    [origin[0], origin[1]],
                     facing.map_or([1.0, 0.0], |[east, north]| [-north, east]),
                     facing,
                     style.bay_width,
@@ -205,6 +206,13 @@ impl Walls<'_> {
         } else if on_outline || building.is_none() {
             pieces.push(Piece {
                 look: style.look.with_openings(Openings::Blind),
+                polygon: quad_corners.to_vec(),
+                color,
+                bottom: base,
+            });
+        } else if top - foot >= INNER_FACADE_FLOORS * style.floor_height {
+            pieces.push(Piece {
+                look: style.look,
                 polygon: quad_corners.to_vec(),
                 color,
                 bottom: base,
