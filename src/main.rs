@@ -61,6 +61,7 @@ const SHARE_RECORDS: u64 = 3;
 const SHARE_OLD_PHOTOS: u64 = 8;
 const SHARE_WRITING: u64 = 8;
 const SHARE_LANDSCAPE: u64 = 6;
+const LONGEST_FILE_NAME: usize = 80;
 
 #[derive(Parser)]
 #[command(
@@ -814,7 +815,7 @@ fn landscape(
 }
 
 fn file_name(label: &str) -> String {
-    label
+    let words = label
         .to_lowercase()
         .chars()
         .map(|character| match character {
@@ -833,8 +834,19 @@ fn file_name(label: &str) -> String {
         .collect::<String>()
         .split(|character: char| !character.is_ascii_alphanumeric())
         .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join("-")
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let mut name = String::new();
+    for word in words {
+        if !name.is_empty() && name.len() + 1 + word.len() > LONGEST_FILE_NAME {
+            break;
+        }
+        if !name.is_empty() {
+            name.push('-');
+        }
+        name.push_str(&word);
+    }
+    name
 }
 
 #[cfg(test)]
@@ -996,5 +1008,7 @@ mod tests {
         );
         assert_eq!(file_name("Place du Molard 2 1204 Genève"), "place-du-molard-2-1204-geneve");
         assert_eq!(file_name("Zürich, Bahnhofstraße"), "zurich-bahnhofstrasse");
+        let endless = file_name(&"Rothrist,Moosleerau,Winznau,".repeat(40));
+        assert!(endless.len() <= LONGEST_FILE_NAME && endless.starts_with("rothrist-moosleerau") && !endless.ends_with('-'));
     }
 }
