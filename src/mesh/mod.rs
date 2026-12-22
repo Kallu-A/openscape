@@ -338,7 +338,9 @@ pub fn build(
         columns,
         surface.rows(),
     );
-    ground::add_plinth(&mut mesh, columns, cell_columns, cell_rows);
+    let border = ground::plinth_border(columns, cell_columns.clone(), cell_rows.clone());
+    let lowered = walls.add_cut_faces(&mut mesh, &border);
+    ground::add_plinth(&mut mesh, columns, cell_columns, cell_rows, |index| lowered.get(&index).copied());
     ground::merge_flat_ground(
         &mut mesh,
         columns,
@@ -639,6 +641,45 @@ mod tests {
         let spread = across.iter().copied().fold(f32::NEG_INFINITY, f32::max)
             - across.iter().copied().fold(f32::INFINITY, f32::min);
         assert!(spread < 0.1, "the wall wanders {spread} m off a straight line");
+    }
+
+    #[test]
+    fn a_building_cut_by_the_edge_of_the_scene_ends_on_its_facade_instead_of_a_blank_plinth() {
+        let cut = build_kept(Area::around(-10.0, 0.0, 10.0));
+
+        assert!(
+            cut.facades
+                .iter()
+                .filter(|facade| facade.look.openings == Openings::Windows)
+                .flat_map(|facade| &facade.positions)
+                .any(|position| position[0].abs() < 1.0 && position[1].abs() < 4.0 && position[2] > 5.0)
+        );
+    }
+
+    fn build_kept(keep: Area) -> Mesh {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let mut points = Vec::new();
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                let (z, class) = if x.abs() < 6.0 && y.abs() < 6.0 { (9.0, 6) } else { (0.0, 2) };
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
+            }
+        }
+        let photo = RgbImage::from_pixel(160, 160, Rgb([200, 200, 200]));
+        let buildings = [Building {
+            rings: vec![vec![[-6.0, -6.0], [6.0, -6.0], [6.0, 6.0], [-6.0, 6.0], [-6.0, -6.0]]],
+            kind: Kind::Home,
+            floors: Some(3.0),
+            height: Some(9.0),
+            ..Building::default()
+        }];
+        let relief = Relief::measure(&points, &photo, &buildings, &area);
+        build(&relief, &photo, &buildings, &area, [0.0, 0.0, relief.lowest], &keep, false)
     }
 
     #[test]

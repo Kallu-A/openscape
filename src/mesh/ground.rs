@@ -177,11 +177,27 @@ pub(super) fn openness(surface: &Grid, x: f64, y: f64, z: f64) -> f64 {
     (1.0 - 0.6 * blocked / 8.0).clamp(0.5, 1.0)
 }
 
+pub(super) fn plinth_border(columns: usize, cell_columns: Range<usize>, cell_rows: Range<usize>) -> Vec<usize> {
+    if cell_columns.is_empty() || cell_rows.is_empty() {
+        return Vec::new();
+    }
+    let (left, right) = (cell_columns.start, cell_columns.end);
+    let (bottom, top) = (cell_rows.start, cell_rows.end);
+    let vertex = |column: usize, row: usize| row * columns + column;
+    (left..right)
+        .map(|column| vertex(column, bottom))
+        .chain((bottom..top).map(|row| vertex(right, row)))
+        .chain((left + 1..=right).rev().map(|column| vertex(column, top)))
+        .chain((bottom + 1..=top).rev().map(|row| vertex(left, row)))
+        .collect()
+}
+
 pub(super) fn add_plinth(
     mesh: &mut Mesh,
     columns: usize,
     cell_columns: Range<usize>,
     cell_rows: Range<usize>,
+    lowered: impl Fn(usize) -> Option<f32>,
 ) {
     if cell_columns.is_empty() || cell_rows.is_empty() {
         return;
@@ -189,18 +205,12 @@ pub(super) fn add_plinth(
     let base = -3.0;
     let (left, right) = (cell_columns.start, cell_columns.end);
     let (bottom, top) = (cell_rows.start, cell_rows.end);
-    let vertex = |column: usize, row: usize| row * columns + column;
-    let border: Vec<usize> = (left..right)
-        .map(|column| vertex(column, bottom))
-        .chain((bottom..top).map(|row| vertex(right, row)))
-        .chain((left + 1..=right).rev().map(|column| vertex(column, top)))
-        .chain((bottom + 1..=top).rev().map(|row| vertex(left, row)))
-        .collect();
+    let border = plinth_border(columns, cell_columns, cell_rows);
 
     let first = mesh.painted_positions.len() as u32;
     for &index in &border {
         let [x, y, z] = mesh.ground_positions[index];
-        paint(mesh, [x, y, z], [95.0, 88.0, 78.0]);
+        paint(mesh, [x, y, lowered(index).unwrap_or(z)], [95.0, 88.0, 78.0]);
         paint(mesh, [x, y, base], [45.0, 42.0, 38.0]);
     }
     let count = border.len() as u32;
