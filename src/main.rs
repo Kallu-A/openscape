@@ -270,7 +270,7 @@ fn report(
 ) {
     let share = |count: usize| count * 100 / tally.points.max(1);
     let stand_in = if tally.stand_in {
-        ", partly stand-in points where LiDAR HD does not reach yet"
+        ", partly stand-in points where the LiDAR survey does not reach yet"
     } else {
         ""
     };
