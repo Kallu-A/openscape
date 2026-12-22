@@ -87,6 +87,7 @@ impl Relief {
         surface.fill_holes(lowest);
         let building_cells = building_grid(buildings, area);
         let lamps = cleanup::clear_poles(&mut surface, &building_cells, area);
+        cleanup::clear_masts(&mut surface, &ground, &building_cells);
         cleanup::cut_to_outlines(&mut surface, &building_cells);
         let chimneys = roofs::flatten(&mut surface, &building_cells, buildings.len());
         let lean = lean::estimate_lean(&top, &ground, photo, area);

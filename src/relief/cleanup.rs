@@ -68,6 +68,69 @@ pub(super) fn clear_poles(surface: &mut Grid, buildings: &Grid, area: &Area) -> 
     lamps
 }
 
+const MAST_FOOTPRINT: f64 = 12.0;
+const MAST_LIFT: f64 = 6.0;
+const ABOVE_GROUND: f64 = 3.0;
+
+pub(super) fn clear_masts(surface: &mut Grid, ground: &Grid, buildings: &Grid) {
+    let (columns, rows, cell) = (surface.columns(), surface.rows(), surface.cell_size());
+    let cells: Vec<(f64, f64)> = surface.cell_centers().collect();
+    let heights: Vec<f64> = cells.iter().map(|&(x, y)| surface.at(x, y)).collect();
+    let raised: Vec<bool> = cells
+        .iter()
+        .zip(&heights)
+        .map(|(&(x, y), &z)| buildings.at(x, y).is_nan() && z - ground.smooth_at(x, y) > ABOVE_GROUND)
+        .collect();
+    let largest = (MAST_FOOTPRINT / (cell * cell)) as usize;
+    let mut seen = vec![false; cells.len()];
+    let mut cleared = Vec::new();
+    for start in 0..cells.len() {
+        if !raised[start] || seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        let mut blob = vec![start];
+        let mut border = Vec::new();
+        let mut on_the_edge = false;
+        let mut next = 0;
+        while next < blob.len() {
+            let index = blob[next];
+            let (row, column) = (index / columns, index % columns);
+            on_the_edge |= row == 0 || column == 0 || row + 1 == rows || column + 1 == columns;
+            let neighbors = [
+                (row > 0).then(|| index - columns),
+                (row + 1 < rows).then(|| index + columns),
+                (column > 0).then(|| index - 1),
+                (column + 1 < columns).then(|| index + 1),
+            ];
+            for neighbor in neighbors.into_iter().flatten() {
+                if raised[neighbor] {
+                    if !seen[neighbor] {
+                        seen[neighbor] = true;
+                        blob.push(neighbor);
+                    }
+                } else if !heights[neighbor].is_nan() {
+                    border.push(heights[neighbor]);
+                }
+            }
+            next += 1;
+        }
+        if blob.len() > largest || on_the_edge || border.is_empty() {
+            continue;
+        }
+        border.sort_by(f64::total_cmp);
+        let street = border[border.len() / 2];
+        let top = blob.iter().map(|&index| heights[index]).fold(f64::NEG_INFINITY, f64::max);
+        if top - street > MAST_LIFT {
+            cleared.extend(blob.into_iter().map(|index| (index, street)));
+        }
+    }
+    for (index, street) in cleared {
+        let (x, y) = cells[index];
+        surface.set(x, y, street);
+    }
+}
+
 pub(super) fn distance_to_segment(point: [f64; 2], from: [f64; 2], to: [f64; 2]) -> f64 {
     let along = [to[0] - from[0], to[1] - from[1]];
     let length = along[0] * along[0] + along[1] * along[1];
@@ -376,6 +439,35 @@ mod tests {
 
         assert!((relief.surface.at(5.75, 0.25) - 6.0).abs() < 0.01);
         assert!((relief.surface.at(9.25, 0.25) - 6.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_tall_lighting_mast_on_a_square_is_flattened_while_a_pavilion_stays() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let photo = RgbImage::from_pixel(100, 100, Rgb([128, 128, 128]));
+        let mut points = Vec::new();
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                let (z, class) = if (x + 8.0).abs() < 1.25 && y.abs() < 1.25 {
+                    (15.0, 1)
+                } else if (x - 8.0).abs() < 3.0 && y.abs() < 3.0 {
+                    (7.0, 1)
+                } else {
+                    (0.0, 2)
+                };
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
+            }
+        }
+
+        let relief = Relief::measure(&points, &photo, &[], &area);
+
+        assert!(relief.surface.at(-8.0, 0.25).abs() < 0.1);
+        assert!((relief.surface.at(8.0, 0.25) - 7.0).abs() < 0.01);
     }
 
     #[test]
