@@ -181,16 +181,25 @@ fn place_from(body: &Value, address: &str) -> crate::Result<Place> {
 
 fn without_markup(label: &str) -> String {
     let mut plain = String::new();
-    let mut inside = false;
+    let mut tag: Option<String> = None;
+    let mut in_type = false;
     for character in label.chars() {
-        match character {
-            '<' => inside = true,
-            '>' => inside = false,
-            _ if !inside => plain.push(character),
-            _ => {}
+        match (&mut tag, character) {
+            (None, '<') => tag = Some(String::new()),
+            (Some(name), '>') => {
+                match name.as_str() {
+                    "i" => in_type = true,
+                    "/i" => in_type = false,
+                    _ => {}
+                }
+                tag = None;
+            }
+            (Some(name), _) => name.push(character),
+            (None, _) if !in_type => plain.push(character),
+            (None, _) => {}
         }
     }
-    plain
+    plain.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn items(collection: &str, area: &Area) -> crate::Result<Vec<Value>> {
@@ -372,5 +381,9 @@ mod tests {
     #[test]
     fn markup_is_taken_out_of_search_labels() {
         assert_eq!(without_markup("Bundesplatz 3 <b>3011 Bern</b>"), "Bundesplatz 3 3011 Bern");
+        assert_eq!(
+            without_markup("<i>Sakrales Gebaeude</i> <b>Cathédrale Saint-Nicolas</b> (FR) - Fribourg"),
+            "Cathédrale Saint-Nicolas (FR) - Fribourg"
+        );
     }
 }
