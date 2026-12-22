@@ -186,6 +186,7 @@ pub(super) fn clear_vehicles(
 }
 
 const SPILL_REACH: i32 = 4;
+const LARGEST_SPILL_CELLS: usize = 20_000;
 
 pub(super) fn cut_to_outlines(surface: &mut Grid, buildings: &Grid) {
     let step = surface.cell_size();
@@ -195,20 +196,22 @@ pub(super) fn cut_to_outlines(surface: &mut Grid, buildings: &Grid) {
         })
     };
     let cells: Vec<(f64, f64)> = surface.cell_centers().collect();
-    let changes: Vec<(f64, f64, f64)> = cells
-        .par_iter()
-        .filter_map(|&(x, y)| {
+    let near_outline = |x: f64, y: f64| around(x, y, SPILL_REACH).any(|(nx, ny)| !buildings.at(nx, ny).is_nan());
+    let changes: Vec<(usize, f64)> = (0..cells.len())
+        .into_par_iter()
+        .filter_map(|index| {
+            let (x, y) = cells[index];
             let z = surface.at(x, y);
             let building = buildings.at(x, y);
             if building.is_nan() {
-                if around(x, y, SPILL_REACH).all(|(nx, ny)| buildings.at(nx, ny).is_nan()) {
+                if !near_outline(x, y) {
                     return None;
                 }
                 let street = around(x, y, SPILL_REACH + 1)
                     .filter(|&(nx, ny)| buildings.at(nx, ny).is_nan())
                     .map(|(nx, ny)| surface.at(nx, ny))
                     .fold(f64::NAN, f64::min);
-                (z > street + 2.5).then_some((x, y, street))
+                (z > street + 2.5).then_some((index, street))
             } else {
                 let mut roof: Vec<f64> = around(x, y, 3)
                     .filter(|&(nx, ny)| buildings.at(nx, ny) == building)
@@ -216,12 +219,57 @@ pub(super) fn cut_to_outlines(surface: &mut Grid, buildings: &Grid) {
                     .collect();
                 roof.sort_by(f64::total_cmp);
                 let typical = roof[roof.len() / 2];
-                (z < typical - 2.5).then_some((x, y, typical))
+                (z < typical - 2.5).then_some((index, typical))
             }
         })
         .collect();
-    for (x, y, z) in changes {
-        surface.set(x, y, z);
+
+    let columns = surface.columns();
+    let neighbors = |index: usize| {
+        let (row, column) = (index / columns, index % columns);
+        [
+            (row > 0).then(|| index - columns),
+            (index + columns < cells.len()).then(|| index + columns),
+            (column > 0).then(|| index - 1),
+            (column + 1 < columns).then(|| index + 1),
+        ]
+        .into_iter()
+        .flatten()
+    };
+    let mut seen = vec![false; cells.len()];
+    let mut unrecorded_part = vec![false; cells.len()];
+    for &(start, street) in &changes {
+        let (x, y) = cells[start];
+        if seen[start] || !buildings.at(x, y).is_nan() {
+            continue;
+        }
+        seen[start] = true;
+        let mut part = vec![start];
+        let mut next = 0;
+        let mut beyond_reach = false;
+        while next < part.len() && part.len() <= LARGEST_SPILL_CELLS {
+            let (x, y) = cells[part[next]];
+            beyond_reach |= !near_outline(x, y);
+            for neighbor in neighbors(part[next]) {
+                let (nx, ny) = cells[neighbor];
+                if !seen[neighbor] && buildings.at(nx, ny).is_nan() && surface.at(nx, ny) > street + 2.5 {
+                    seen[neighbor] = true;
+                    part.push(neighbor);
+                }
+            }
+            next += 1;
+        }
+        if beyond_reach || part.len() > LARGEST_SPILL_CELLS {
+            for index in part {
+                unrecorded_part[index] = true;
+            }
+        }
+    }
+    for (index, z) in changes {
+        if !unrecorded_part[index] {
+            let (x, y) = cells[index];
+            surface.set(x, y, z);
+        }
     }
 }
 
@@ -295,6 +343,39 @@ mod tests {
         assert!(relief.surface.at(5.75, 0.25) < 0.1);
         assert!(relief.surface.at(6.25, 0.25) < 0.1);
         assert!((relief.surface.at(4.75, 0.25) - 10.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn an_annex_the_outline_leaves_out_stays_whole_instead_of_being_cut_into_a_trench() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let photo = RgbImage::from_pixel(100, 100, Rgb([128, 128, 128]));
+        let mut points = Vec::new();
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                let (z, class) = if x > -5.0 && x < 5.0 && y.abs() < 5.0 {
+                    (10.0, 6)
+                } else if (5.0..10.0).contains(&x) && y.abs() < 3.0 {
+                    (6.0, 6)
+                } else {
+                    (0.0, 2)
+                };
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
+            }
+        }
+        let buildings = [Building {
+            rings: vec![vec![[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0], [-5.0, -5.0]]],
+            ..Building::default()
+        }];
+
+        let relief = Relief::measure(&points, &photo, &buildings, &area);
+
+        assert!((relief.surface.at(5.75, 0.25) - 6.0).abs() < 0.01);
+        assert!((relief.surface.at(9.25, 0.25) - 6.0).abs() < 0.01);
     }
 
     #[test]
