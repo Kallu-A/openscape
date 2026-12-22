@@ -26,6 +26,12 @@ type TileHeights = ((u32, u32), Vec<f32>);
 
 const VEGETATION: u8 = 3;
 const HIGH_VEGETATION: u8 = 5;
+const WIRE: u8 = 14;
+const FACADE: u8 = 26;
+
+fn shapes_the_scene(point: &LidarPoint) -> bool {
+    !matches!(point.class, WIRE | FACADE)
+}
 
 fn vegetation_as_crowns(point: LidarPoint) -> LidarPoint {
     if point.class == VEGETATION {
@@ -78,7 +84,12 @@ impl Country for Switzerland {
             .filter_map(|tile| tile.url.as_deref())
             .map(|url| scene::read_points(url, area))
             .collect::<crate::Result<_>>()?;
-        Ok(read.into_iter().flatten().map(vegetation_as_crowns).collect())
+        Ok(read
+            .into_iter()
+            .flatten()
+            .filter(shapes_the_scene)
+            .map(vegetation_as_crowns)
+            .collect())
     }
 
     fn aerial_photo(&self, area: &Area, meters_per_pixel: f64) -> crate::Result<RgbImage> {
@@ -279,6 +290,19 @@ mod tests {
 
         assert_eq!(vegetation_as_crowns(leaf).class, 5);
         assert_eq!(vegetation_as_crowns(roof).class, 6);
+    }
+
+    #[test]
+    fn facade_points_and_overhead_wires_stay_out_of_the_scene_while_roofs_shape_it() {
+        let point = |class: u8| LidarPoint {
+            position: [0.0, 0.0, 10.0],
+            class,
+        };
+
+        assert!(!shapes_the_scene(&point(26)));
+        assert!(!shapes_the_scene(&point(14)));
+        assert!(shapes_the_scene(&point(6)));
+        assert!(shapes_the_scene(&point(2)));
     }
 
     fn fixture(text: &str) -> Value {
