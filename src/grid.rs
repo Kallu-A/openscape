@@ -2,6 +2,7 @@ use crate::scene::Area;
 
 pub const FINE_CELL: f64 = 0.5;
 
+#[derive(Clone)]
 pub struct Grid {
     min_x: f64,
     min_y: f64,

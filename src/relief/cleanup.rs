@@ -442,6 +442,31 @@ mod tests {
     }
 
     #[test]
+    fn what_stands_under_a_tree_crown_stays_out_of_the_ground_while_the_same_thing_in_the_open_stays() {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let photo = RgbImage::from_pixel(100, 100, Rgb([128, 128, 128]));
+        let mut points = Vec::new();
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                let under_tree = x.abs() < 3.0 && y.abs() < 3.0;
+                let in_the_open = (x - 10.0).abs() < 1.0 && y.abs() < 1.0;
+                if under_tree {
+                    points.push(LidarPoint { position: [x, y, 8.0], class: 5 });
+                }
+                let (z, class) = if under_tree || in_the_open { (2.5, 1) } else { (0.0, 2) };
+                points.push(LidarPoint { position: [x, y, z], class });
+            }
+        }
+
+        let relief = Relief::measure(&points, &photo, &[], &area);
+
+        assert!(relief.surface.at(0.25, 0.25).abs() < 0.1);
+        assert!((relief.surface.at(10.25, 0.25) - 2.5).abs() < 0.01);
+    }
+
+    #[test]
     fn a_tall_lighting_mast_on_a_square_is_flattened_while_a_pavilion_stays() {
         let area = Area::around(0.0, 0.0, 20.0);
         let photo = RgbImage::from_pixel(100, 100, Rgb([128, 128, 128]));

@@ -14,6 +14,7 @@ use rayon::prelude::*;
 
 const USUAL_ROADWAY: f64 = 5.0;
 const PARKING_LANE: f64 = 5.0;
+const UNDER_CROWN: f64 = 1.0;
 
 pub struct Lamp {
     pub x: f64,
@@ -78,15 +79,28 @@ impl Relief {
             top.raise(x, y, z);
             match point.class {
                 5 => crowns.raise(x, y, z),
-                3 | 4 => {}
+                1 | 3 | 4 => {}
                 _ => surface.raise(x, y, z),
+            }
+        }
+        let mut with_objects = surface.clone();
+        for (x, y) in loose.cell_centers().collect::<Vec<_>>() {
+            let (object, crown) = (loose.at(x, y), crowns.at(x, y));
+            if object.is_nan() {
+                continue;
+            }
+            with_objects.raise(x, y, object);
+            if crown.is_nan() || crown < object + UNDER_CROWN {
+                surface.raise(x, y, object);
             }
         }
         ground.fill_holes(lowest);
         top.fill_holes(lowest);
         surface.fill_holes(lowest);
+        with_objects.fill_holes(lowest);
         let building_cells = building_grid(buildings, area);
-        let lamps = cleanup::clear_poles(&mut surface, &building_cells, area);
+        let lamps = cleanup::clear_poles(&mut with_objects, &building_cells, area);
+        cleanup::clear_poles(&mut surface, &building_cells, area);
         cleanup::clear_masts(&mut surface, &ground, &building_cells);
         cleanup::cut_to_outlines(&mut surface, &building_cells);
         let chimneys = roofs::flatten(&mut surface, &building_cells, buildings.len());
