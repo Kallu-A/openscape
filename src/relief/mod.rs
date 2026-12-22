@@ -15,6 +15,7 @@ use rayon::prelude::*;
 const USUAL_ROADWAY: f64 = 5.0;
 const PARKING_LANE: f64 = 5.0;
 const UNDER_CROWN: f64 = 1.0;
+const FACADE_FLOOR: f64 = 120.0;
 
 pub struct Lamp {
     pub x: f64,
@@ -102,7 +103,7 @@ impl Relief {
         let lamps = cleanup::clear_poles(&mut with_objects, &building_cells, area);
         cleanup::clear_poles(&mut surface, &building_cells, area);
         cleanup::clear_masts(&mut surface, &ground, &building_cells);
-        cleanup::cut_to_outlines(&mut surface, &building_cells);
+        cleanup::cut_to_outlines(&mut surface, &ground, &building_cells);
         let chimneys = roofs::flatten(&mut surface, &building_cells, buildings.len());
         let lean = lean::estimate_lean(&top, &ground, photo, area);
         let mut relief = Self {
@@ -252,9 +253,11 @@ impl Relief {
     }
 
     pub fn facade_at(&self, x: f64, y: f64) -> [f64; 3] {
-        self.building_at(x, y)
-            .and_then(|building| self.building_facades[building])
-            .unwrap_or(self.facade)
+        out_of_shadow(
+            self.building_at(x, y)
+                .and_then(|building| self.building_facades[building])
+                .unwrap_or(self.facade),
+        )
     }
 
     pub fn hidden_color(&self, class: u8, x: f64, y: f64) -> [f64; 3] {
@@ -264,6 +267,14 @@ impl Relief {
             _ => self.facade_at(x, y),
         }
     }
+}
+
+fn out_of_shadow(color: [f64; 3]) -> [f64; 3] {
+    let luminance = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2];
+    if luminance <= 0.0 || luminance >= FACADE_FLOOR {
+        return color;
+    }
+    color.map(|channel| (channel * FACADE_FLOOR / luminance).min(255.0))
 }
 
 pub fn median(colors: &[[u8; 3]]) -> [f64; 3] {
@@ -294,6 +305,16 @@ fn building_grid(buildings: &[Building], area: &Area) -> Grid {
 mod tests {
     use super::*;
     use image::Rgb;
+
+    #[test]
+    fn a_facade_color_taken_in_the_shade_is_lifted_out_of_it_while_a_sunny_one_stays() {
+        let shaded = out_of_shadow([60.0, 50.0, 30.0]);
+        let luminance = 0.299 * shaded[0] + 0.587 * shaded[1] + 0.114 * shaded[2];
+
+        assert!((luminance - FACADE_FLOOR).abs() < 0.01);
+        assert!((shaded[0] / shaded[2] - 2.0).abs() < 0.01);
+        assert_eq!(out_of_shadow([200.0, 188.0, 168.0]), [200.0, 188.0, 168.0]);
+    }
 
     #[test]
     fn the_cells_of_a_building_belong_to_it_but_not_its_courtyard() {
