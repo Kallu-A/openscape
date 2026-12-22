@@ -1211,6 +1211,7 @@ panel.energy.addEventListener('click', () => showFacts('energy'));
 
 const TIME_ZONES = { fr: 'Europe/Paris', ch: 'Europe/Zurich' };
 const SHADOW_REACH = 400;
+const SHADOW_PER_DISTANCE = 3;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 const sunLight = new THREE.DirectionalLight(0xffffff, 1.2 * Math.PI);
@@ -1310,7 +1311,8 @@ function placeSun() {
   sunLight.visible = true;
   const toSun = new THREE.Vector3(Math.sin(azimuth) * Math.cos(elevation), Math.sin(elevation), -Math.cos(azimuth) * Math.cos(elevation));
   const box = detailedBox();
-  const size = box.isEmpty() ? 400 : Math.min(box.getSize(new THREE.Vector3()).length(), SHADOW_REACH);
+  const reach = Math.max(SHADOW_REACH, camera.position.distanceTo(orbit.target) * SHADOW_PER_DISTANCE);
+  const size = box.isEmpty() ? SHADOW_REACH : Math.min(box.getSize(new THREE.Vector3()).length(), reach);
   sunLight.target.position.copy(orbit.target);
   sunLight.position.copy(orbit.target).addScaledVector(toSun, size);
   const shadow = sunLight.shadow.camera;
@@ -1326,6 +1328,7 @@ function placeSun() {
   panel.sunLabel.textContent = `${clockTime} (${zone}): the sun is ${(elevation / degreeOf).toFixed(0)}° high, in the ${from}`;
 }
 const degreeOf = Math.PI / 180;
+orbit.addEventListener('change', placeSun);
 panel.sun.addEventListener('click', () => {
   sunOn = !sunOn;
   panel.sun.classList.toggle('active', sunOn);
