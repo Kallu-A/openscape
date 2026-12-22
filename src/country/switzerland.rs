@@ -68,7 +68,7 @@ impl Country for Switzerland {
                 ("searchText", address),
                 ("type", "locations"),
                 ("sr", "2056"),
-                ("limit", "1"),
+                ("limit", "10"),
             ],
         )?)?;
         place_from(&body, address)
@@ -168,8 +168,14 @@ fn degrees(area: &Area) -> Degrees {
 }
 
 fn place_from(body: &Value, address: &str) -> crate::Result<Place> {
-    let attributes = &body["results"][0]["attrs"];
     let not_found = || format!("no Swiss address matches \"{address}\"");
+    let attributes = body["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|result| &result["attrs"])
+        .find(|attributes| !spans_several_communes(attributes))
+        .ok_or_else(not_found)?;
     Ok(Place {
         label: without_markup(attributes["label"].as_str().ok_or_else(not_found)?),
         x: attributes["y"].as_f64().ok_or_else(not_found)?,
@@ -177,6 +183,14 @@ fn place_from(body: &Value, address: &str) -> crate::Result<Place> {
         latitude: attributes["lat"].as_f64().ok_or_else(not_found)?,
         longitude: attributes["lon"].as_f64().ok_or_else(not_found)?,
     })
+}
+
+fn spans_several_communes(attributes: &Value) -> bool {
+    attributes["origin"] == "gazetteer"
+        && attributes["label"]
+            .as_str()
+            .and_then(|label| label.split_once(") - "))
+            .is_some_and(|(_, communes)| communes.contains(','))
 }
 
 fn without_markup(label: &str) -> String {
@@ -328,6 +342,23 @@ mod tests {
         assert!(!place.label.contains('<'));
         assert!((place.x - 2_600_423.0).abs() < 5.0 && (place.y - 1_199_521.0).abs() < 5.0);
         assert!((place.latitude - 46.9468).abs() < 0.001 && (place.longitude - 7.4442).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_whole_region_found_by_name_is_passed_over_for_the_place_behind_it() {
+        let body = serde_json::json!({ "results": [
+            { "attrs": { "origin": "gazetteer", "label": "<i>Grossregion</i> <b>Mittelland</b> (GE,VD) - Rothrist,Vevey,Bern",
+                "y": 2_640_000.0, "x": 1_200_000.0, "lat": 47.0, "lon": 7.9 } },
+            { "attrs": { "origin": "gazetteer", "label": "<i>Landschaftsname</i> <b>Riviera vaudoise</b> (FR,VD) - Vevey,Blonay - Saint-Légier",
+                "y": 2_555_000.0, "x": 1_146_000.0, "lat": 46.47, "lon": 6.9 } },
+            { "attrs": { "origin": "gazetteer", "label": "<i>Sakrales Gebaeude</i> <b>Cathédrale Saint-Nicolas</b> (FR) - Fribourg",
+                "y": 2_578_960.0, "x": 1_183_850.0, "lat": 46.806, "lon": 7.163 } },
+        ] });
+
+        let place = place_from(&body, "Cathedrale Saint-Nicolas, Fribourg").unwrap();
+
+        assert_eq!(place.label, "Cathédrale Saint-Nicolas (FR) - Fribourg");
+        assert!(place_from(&serde_json::json!({ "results": [body["results"][0].clone()] }), "Mittelland").is_err());
     }
 
     #[test]
