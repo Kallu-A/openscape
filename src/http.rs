@@ -31,7 +31,7 @@ fn call_retrying(
                 | ureq::Error::Io(_)
                 | ureq::Error::Timeout(_),
             ) if attempt < ATTEMPTS => {
-                thread::sleep(Duration::from_secs(attempt));
+                thread::sleep(Duration::from_secs(1 << attempt));
                 attempt += 1;
             }
             result => return result,
@@ -72,8 +72,7 @@ fn download(url: &str, query: &[(&str, &str)], patient: bool) -> crate::Result<V
             .with_config()
             .limit(u64::MAX)
             .read_to_vec()?;
-        let refusal = [b"<?xml".as_slice(), b"<ServiceExceptionReport", b"<ows:ExceptionReport"];
-        if refusal.iter().any(|start| bytes.starts_with(start)) {
+        if refused(&bytes) {
             let text = String::from_utf8_lossy(&bytes[..bytes.len().min(400)]).into_owned();
             return Err(format!("the service refused the request: {text}").into());
         }
@@ -83,4 +82,26 @@ fn download(url: &str, query: &[(&str, &str)], patient: bool) -> crate::Result<V
 
 fn limited_until() -> Option<Instant> {
     *LIMITED_UNTIL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn refused(bytes: &[u8]) -> bool {
+    let error_page = [b"<?xml".as_slice(), b"<ServiceExceptionReport", b"<ows:ExceptionReport"];
+    let tail = &bytes[bytes.len().saturating_sub(2_000)..];
+    let holds = |text: &[u8]| tail.windows(text.len()).any(|window| window == text);
+    error_page.iter().any(|start| bytes.starts_with(start)) || (holds(b"\"remark\"") && holds(b"runtime error"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_overpass_answer_cut_short_by_a_runtime_error_is_refused_instead_of_kept_as_empty() {
+        let cut_short = b"{\n  \"version\": 0.6,\n  \"elements\": [\n\n  ],\n  \"remark\": \"runtime error: Query timed out in \\\"query\\\" at line 1 after 181 seconds.\"\n}\n";
+        let fine = br#"{"version":0.6,"elements":[{"type":"way","id":1}]}"#;
+
+        assert!(refused(cut_short));
+        assert!(!refused(fine));
+        assert!(refused(b"<?xml version=\"1.0\"?><ows:ExceptionReport/>"));
+    }
 }
