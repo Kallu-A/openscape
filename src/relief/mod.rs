@@ -60,7 +60,7 @@ impl Relief {
             .iter()
             .map(|point| point.position[2])
             .fold(f64::INFINITY, f64::min);
-        let mut ground = Grid::new(area, 10.0);
+        let mut ground = Grid::new(area, 4.0);
         let mut top = Grid::new(area, FINE_CELL);
         let mut surface = Grid::new(area, FINE_CELL);
         let mut crowns = Grid::new(area, FINE_CELL);
