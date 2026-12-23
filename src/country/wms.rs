@@ -20,6 +20,7 @@ pub struct Service {
     pub url: &'static str,
     pub crs: &'static str,
     pub max_side: u32,
+    pub north_first: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -65,7 +66,9 @@ impl Service {
         bounds: [f64; 4],
         piece: Piece,
     ) -> crate::Result<Vec<u8>> {
-        let bbox = bounds.map(|value| value.to_string()).join(",");
+        let [west, south, east, north] = bounds;
+        let ordered = if self.north_first { [south, west, north, east] } else { bounds };
+        let bbox = ordered.map(|value| value.to_string()).join(",");
         let (width, height) = (piece.width.to_string(), piece.height.to_string());
         get(
             self.url,
@@ -132,6 +135,7 @@ mod tests {
             url: "",
             crs: "",
             max_side: 4000,
+            north_first: false,
         };
 
         let pieces = service.pieces(9000, 3000);

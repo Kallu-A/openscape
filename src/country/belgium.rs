@@ -16,6 +16,7 @@ const SURFACE: Coverage = Coverage {
     url: "https://geo.api.vlaanderen.be/DHMV/wcs",
     name: "DHMVII_DSM_1m",
     crs: "EPSG:31370",
+    format: "GeoTIFF",
 };
 const TERRAIN: Coverage = Coverage {
     name: "DHMVII_DTM_1m",
@@ -26,6 +27,7 @@ const PHOTO: Service = Service {
     url: "https://geo.api.vlaanderen.be/OMWRGBMRVL/wms",
     crs: "EPSG:31370",
     max_side: 4000,
+    north_first: false,
 };
 const MARGIN_DEGREES: f64 = 0.0005;
 

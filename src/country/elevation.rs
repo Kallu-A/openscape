@@ -18,6 +18,7 @@ pub struct Coverage {
     pub url: &'static str,
     pub name: &'static str,
     pub crs: &'static str,
+    pub format: &'static str,
 }
 
 pub fn heights_from(bytes: &[u8]) -> crate::Result<((u32, u32), Vec<f32>)> {
@@ -28,6 +29,53 @@ pub fn heights_from(bytes: &[u8]) -> crate::Result<((u32, u32), Vec<f32>)> {
         tiff::decoder::DecodingResult::F64(heights) => Ok((size, heights.into_iter().map(|height| height as f32).collect())),
         _ => Err("the elevation tile does not hold floating point heights".into()),
     }
+}
+
+pub struct Sheet {
+    columns: usize,
+    rows: usize,
+    west: f64,
+    south: f64,
+    cell: f64,
+    heights: Vec<f32>,
+}
+
+impl Sheet {
+    pub fn at(&self, x: f64, y: f64) -> f64 {
+        let (column, row_from_south) = (((x - self.west) / self.cell).floor(), ((y - self.south) / self.cell).floor());
+        if column < 0.0 || row_from_south < 0.0 || column >= self.columns as f64 || row_from_south >= self.rows as f64 {
+            return f64::NAN;
+        }
+        let row = self.rows - 1 - row_from_south as usize;
+        let height = self.heights[row * self.columns + column as usize] as f64;
+        if (NO_DATA_BELOW..NO_DATA_ABOVE).contains(&height) { height } else { f64::NAN }
+    }
+}
+
+pub fn ascii_sheet_from(bytes: &[u8]) -> crate::Result<Sheet> {
+    let text = std::str::from_utf8(bytes)?;
+    let mut words = text.split_ascii_whitespace().peekable();
+    let (mut columns, mut rows, mut cell) = (0, 0, 0.0);
+    let (mut west, mut south, mut centered) = (0.0, 0.0, false);
+    while let Some(key) = words.next_if(|word| word.starts_with(|first: char| first.is_ascii_alphabetic())) {
+        let value = words.next().ok_or("the elevation grid header is cut short")?;
+        match key.to_ascii_lowercase().as_str() {
+            "ncols" => columns = value.parse()?,
+            "nrows" => rows = value.parse()?,
+            "cellsize" => cell = value.parse()?,
+            "xllcorner" => west = value.parse()?,
+            "yllcorner" => south = value.parse()?,
+            "xllcenter" => (west, centered) = (value.parse()?, true),
+            "yllcenter" => (south, centered) = (value.parse()?, true),
+            _ => {}
+        }
+    }
+    let heights = words.map(str::parse::<f32>).collect::<Result<Vec<_>, _>>()?;
+    if heights.len() != columns * rows || cell <= 0.0 {
+        return Err("the elevation grid does not hold as many heights as its header says".into());
+    }
+    let shift = if centered { cell / 2.0 } else { 0.0 };
+    Ok(Sheet { columns, rows, west: west - shift, south: south - shift, cell, heights })
 }
 
 pub fn read(coverage: &Coverage, area: &Area, cell: f64) -> crate::Result<Grid> {
@@ -46,7 +94,7 @@ pub fn read(coverage: &Coverage, area: &Area, cell: f64) -> crate::Result<Grid> 
             ("BBOX", bbox.as_str()),
             ("WIDTH", width.as_str()),
             ("HEIGHT", height.as_str()),
-            ("FORMAT", "GeoTIFF"),
+            ("FORMAT", coverage.format),
         ],
     )?;
     let ((tiff_width, tiff_height), heights) = heights_from(&bytes)?;
@@ -98,6 +146,18 @@ pub fn points_from(surface: &Grid, terrain: &Grid, buildings: &[Building]) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ascii_sheet_gives_the_height_of_the_cell_under_a_position_and_none_where_it_has_no_data() {
+        let grid = b"ncols 3\nnrows 2\nxllcenter 100.5\nyllcenter 200.5\ncellsize 1.00\nnodata_value -9999\n1.5 2 -9999\n4 5.25 6\n";
+
+        let sheet = ascii_sheet_from(grid).unwrap();
+
+        assert_eq!(sheet.at(100.2, 201.9), 1.5);
+        assert_eq!(sheet.at(101.7, 200.1), 5.25);
+        assert!(sheet.at(102.5, 201.5).is_nan());
+        assert!(sheet.at(99.9, 200.5).is_nan() && sheet.at(100.5, 202.1).is_nan());
+    }
 
     #[test]
     fn the_surface_model_stands_as_roofs_inside_outlines_trees_outside_and_ground_everywhere() {

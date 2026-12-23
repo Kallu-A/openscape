@@ -18,6 +18,7 @@ const WMS: Service = Service {
     url: "https://data.geopf.fr/wms-r",
     crs: LAMBERT_93,
     max_side: 4000,
+    north_first: false,
 };
 const NO_DATA_BELOW: f32 = -1000.0;
 const DVF: &str = "https://files.data.gouv.fr/geo-dvf/latest/csv";

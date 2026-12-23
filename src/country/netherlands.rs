@@ -16,6 +16,7 @@ const SURFACE: Coverage = Coverage {
     url: "https://service.pdok.nl/rws/ahn/wcs/v1_0",
     name: "dsm_05m",
     crs: "EPSG:28992",
+    format: "GeoTIFF",
 };
 const TERRAIN: Coverage = Coverage {
     name: "dtm_05m",
@@ -26,6 +27,7 @@ const PHOTO: Service = Service {
     url: "https://service.pdok.nl/hwh/luchtfotorgb/wms/v1_0",
     crs: "EPSG:28992",
     max_side: 4000,
+    north_first: false,
 };
 const BUILDING_REGISTER: &str = "https://service.pdok.nl/lv/bag/wfs/v2_0";
 const REGISTER_PAGE: usize = 1000;

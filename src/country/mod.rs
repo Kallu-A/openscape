@@ -5,6 +5,8 @@ mod elevation;
 mod france;
 mod netherlands;
 mod osm;
+mod poland;
+mod polish_grid;
 mod swiss_grid;
 mod switzerland;
 #[cfg(test)]
@@ -100,8 +102,9 @@ pub fn named(name: &str) -> crate::Result<Box<dyn Country>> {
         }
         "be" | "belgium" | "belgique" | "belgie" | "belgië" => Ok(Box::new(belgium::Belgium)),
         "nl" | "netherlands" | "nederland" | "pays-bas" => Ok(Box::new(netherlands::Netherlands)),
+        "pl" | "poland" | "polska" | "pologne" => Ok(Box::new(poland::Poland)),
         other => Err(format!(
-            "no data sources for the country \"{other}\" yet, only fr (France), ch (Switzerland), be (Belgium) and nl (Netherlands)"
+            "no data sources for the country \"{other}\" yet, only fr (France), ch (Switzerland), be (Belgium), nl (Netherlands) and pl (Poland)"
         )
         .into()),
     }
@@ -118,6 +121,7 @@ mod tests {
         assert_eq!(named("Suisse").unwrap().code(), "ch");
         assert_eq!(named("België").unwrap().code(), "be");
         assert_eq!(named("Nederland").unwrap().code(), "nl");
+        assert_eq!(named("Polska").unwrap().code(), "pl");
         assert!(named("atlantis").is_err());
     }
 }

@@ -21,6 +21,7 @@ const WMS: Service = Service {
     url: "https://wms.geo.admin.ch/",
     crs: "EPSG:2056",
     max_side: 4000,
+    north_first: false,
 };
 const TILE_METERS: f64 = 1000.0;
 const PHOTO_OF_1946: &str = "ch.swisstopo.swissimage-product_1946";
