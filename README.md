@@ -2,7 +2,7 @@
 
 Type an address, get a textured 3D scene of the place, in Rust, from open data only: the airborne laser scan for the shapes, the aerial photo for the colors, the building database for the facades. The data sources depend on the country and plug in behind one trait: see [Countries](#countries) for each country's own sources.
 
-Supported countries (`--country`): `fr` France (default), `ch` Switzerland.
+Supported countries (`--country`): `fr` France (default), `ch` Switzerland, `be` Belgium (Flanders for now), `nl` Netherlands.
 
 ```sh
 openscape "place du capitole toulouse"
@@ -30,46 +30,51 @@ The address is geocoded, and the LiDAR points of the square are downloaded piece
 
 What each country gives today:
 
-| | France (`fr`) | Switzerland (`ch`) |
-|---|---|---|
-| Shapes from LiDAR | most of mainland France | the west so far (flown since 2024) |
-| Where there is no LiDAR yet | stand-in points: terrain, recorded building heights, flat roofs | the same |
-| Photo, facades, trees, water, street names, tram and train | yes | yes |
-| Roof textures, night, winter, solar potential | yes | yes |
-| Prices | yes | no |
-| Age | yes | no |
-| Energy | yes | no |
-| Photos of the past (`--history`, viewer: Time travel) | 1950-1965, 1965-1980, 1980-1995 | no |
+| | France (`fr`) | Switzerland (`ch`) | Belgium (`be`) | Netherlands (`nl`) |
+|---|---|---|---|---|
+| Shapes from LiDAR | most of mainland France | the west so far (flown since 2024) | Flanders, from the LiDAR surface and terrain models at 1 m (flown 2013-2015) | the whole country, from the AHN surface and terrain models at 50 cm |
+| Where there is no LiDAR yet | stand-in points: terrain, recorded building heights, flat roofs | the same | Brussels and Wallonia are not covered yet | |
+| Photo, facades, trees, water, street names, tram and train | yes | yes | yes, one facade color for all | yes, one facade color for all |
+| Roof textures, night, winter, solar potential | yes | yes | yes | yes |
+| Prices | yes | no | no | no |
+| Age | yes | yes | no | yes |
+| Energy | yes | no | no | no |
+| Photos of the past (`--history`, viewer: Time travel) | 1950-1965, 1965-1980, 1980-1995 | 1946 | no | no |
 
 The sources behind it:
 
-| | France (`fr`) | Switzerland (`ch`) |
-|---|---|---|
-| Geocoder | [Géoplateforme](https://geoservices.ign.fr/documentation/services/services-geoplateforme/geocodage) | [geo.admin.ch search](https://api3.geo.admin.ch/services/sdiservices.html#search) |
-| LiDAR | [LiDAR HD](https://geoservices.ign.fr/lidarhd) (IGN) | [swissSURFACE3D](https://www.swisstopo.admin.ch/en/height-model-swisssurface3d) (swisstopo) |
-| Aerial photo | [BD ORTHO](https://geoservices.ign.fr/bdortho), 20 cm | [SWISSIMAGE](https://www.swisstopo.admin.ch/en/orthoimage-swissimage-10), 10 cm |
-| Terrain model | [RGE ALTI](https://geoservices.ign.fr/rgealti), 1 m | [swissALTI3D](https://www.swisstopo.admin.ch/en/height-model-swissalti3d), 2 m |
-| Buildings, streets, water, woods, railways | [BD TOPO](https://geoservices.ign.fr/bdtopo) | [OpenStreetMap](https://www.openstreetmap.org), through Overpass |
-| Property sales | [DVF](https://explore.data.gouv.fr/fr/immobilier) (DGFiP, geolocated by Etalab) | |
-| Construction years, energy labels | [BDNB](https://bdnb.io) (CSTB), BD TOPO when it lacks a year | |
-| Photos of the past | IGN historical orthophotos | |
-| Credit | "IGN", Licence Ouverte 2.0 | "swisstopo"; "OpenStreetMap contributors", Open Database License |
+| | France (`fr`) | Switzerland (`ch`) | Belgium (`be`) | Netherlands (`nl`) |
+|---|---|---|---|---|
+| Geocoder | [Géoplateforme](https://geoservices.ign.fr/documentation/services/services-geoplateforme/geocodage) | [geo.admin.ch search](https://api3.geo.admin.ch/services/sdiservices.html#search) | Digitaal Vlaanderen geolocation | PDOK Locatieserver |
+| LiDAR | [LiDAR HD](https://geoservices.ign.fr/lidarhd) (IGN) | [swissSURFACE3D](https://www.swisstopo.admin.ch/en/height-model-swisssurface3d) (swisstopo) | DHMV II surface model, 1 m (Digitaal Vlaanderen) | AHN surface model, 50 cm (PDOK) |
+| Aerial photo | [BD ORTHO](https://geoservices.ign.fr/bdortho), 20 cm | [SWISSIMAGE](https://www.swisstopo.admin.ch/en/orthoimage-swissimage-10), 10 cm | Flemish winter orthophoto mosaic (Digitaal Vlaanderen) | Beeldmateriaal Nederland orthophoto, about 8 cm (PDOK) |
+| Terrain model | [RGE ALTI](https://geoservices.ign.fr/rgealti), 1 m | [swissALTI3D](https://www.swisstopo.admin.ch/en/height-model-swissalti3d), 2 m | DHMV II terrain model, 1 m | AHN terrain model, 50 cm |
+| Buildings, streets, water, woods, railways | [BD TOPO](https://geoservices.ign.fr/bdtopo) | [OpenStreetMap](https://www.openstreetmap.org), through Overpass | OpenStreetMap, through Overpass | OpenStreetMap, through Overpass |
+| Property sales | [DVF](https://explore.data.gouv.fr/fr/immobilier) (DGFiP, geolocated by Etalab) | | | |
+| Construction years, energy labels | [BDNB](https://bdnb.io) (CSTB), BD TOPO when it lacks a year | Construction years from the [federal building register](https://www.housing-stat.ch) (RegBL, Federal Statistical Office) | | Construction years from the BAG (Kadaster, through PDOK) |
+| Photos of the past | IGN historical orthophotos | SWISSIMAGE HIST 1946 (swisstopo) | | |
+| Credit | "IGN", Licence Ouverte 2.0 | "swisstopo"; "Federal Statistical Office RegBL"; "OpenStreetMap contributors", Open Database License | "Digitaal Vlaanderen"; "OpenStreetMap contributors", Open Database License | "PDOK: AHN, Beeldmateriaal Nederland, Kadaster BAG"; "OpenStreetMap contributors", Open Database License |
 
 ```sh
 openscape --country ch "Place du Molard, Genève"
+openscape --country be "Grote Markt 1, Antwerpen"
+openscape --country nl "Dam 1 Amsterdam"
 ```
+
+In Flanders the LiDAR point cloud is only published as LAZ tiles through a download portal, not in a cloud-optimized format, so the shapes come from the surface and terrain models derived from it, read at 1 m through the Flemish elevation service (WCS): roofs follow a 1 m grid, and since those models hold no point on the walls, facades share one color. Wallonia publishes its 2021-2022 point cloud on request only and its elevation models as rendered images, without the heights themselves, and Brussels is not covered by the Flemish sources: an address there is refused for now. The Netherlands take the same road with the national AHN: its point cloud comes as large LAZ tiles, but its surface and terrain models are served at 50 cm (WCS), so the roofs are twice as fine as in Flanders.
 
 The credits land in the files. OpenStreetMap is read through the public Overpass server, which can be busy: each request is retried, and a run on the same place reuses the cache.
 
 ## Limits
 
-- Walls get generic windows, not their real ones.
+- Walls get generic windows, not their real ones: one per bay of 3 to 4 m, wider on houses of two floors or less. `--no-windows` leaves bare walls instead.
 - Trees are models, not their real shape: close trees in a row can merge into one.
 - Where a building outline and the LiDAR roof edge disagree by more than a meter, the steps stay.
 - The roof lean on the aerial photo is measured once for the whole square (once per tile with `--tiles`): where the photo is stitched from two flights, part of the roofs keep a small offset.
 - Time travel does not rebuild the past in 3D: it lays the old aerial photo flat on the bare ground, without today's buildings and trees, and Today brings the scene back as it was.
 - With `--game`, roofs and walls go to the building whose outline holds or nearly touches them: on terraced houses, a shared wall can land in the neighbor's object.
 - Solar figures are for a clear-sky year: they compare roofs rather than promise a yield.
+- Belgium covers Flanders only, with 2013-2015 shapes on a 1 m grid; in Belgium and the Netherlands the shapes come from surface models, so facades share one color and tall objects on squares (stalls, umbrellas) can come back as trees.
 - In one piece, large squares get heavy fast: about 1.4 million points for `--radius 100` in a city center, 12 million for `--radius 300`. With `--tiles` only one tile is held at a time.
 
 ## License
@@ -83,7 +88,7 @@ The scenes it writes carry the credit their data asks for (see [Countries](#coun
 | Option | Default | What it does |
 |---|---|---|
 | `<address>` | | Address or place to center the scene on |
-| `--country <code>` | `fr` | Country whose open data to use: `fr` or `ch` |
+| `--country <code>` | `fr` | Country whose open data to use: `fr`, `ch`, `be` or `nl` |
 | `--radius <meters>` | `100` | Half the side of the square kept around the address |
 | `-o`, `--output <file>` | `res/<address>.ply` | Point cloud to write; the GLB mesh goes next to it |
 | `--night` | | Night scene: dark streets and roofs, some windows lit, lamp posts glowing |
@@ -92,7 +97,8 @@ The scenes it writes carry the credit their data asks for (see [Countries](#coun
 | `--tiles` | on above a 500 m radius | Build and write the scene tile by tile, with a `scene.json` the viewer loads progressively |
 | `--tile-size <meters>` | `200` | Side of a tile, a multiple of 10 |
 | `--roof-textures` | | Cover every roof with a clean texture of its material instead of the aerial photo (steep slopes, which the photo cannot show, always get it) |
-| `--history` | | Also keep the aerial photos of the past and the bare ground under the buildings, for the viewer's Time travel (France) |
+| `--history` | | Also keep the aerial photos of the past and the bare ground under the buildings, for the viewer's Time travel (France and Switzerland) |
 | `--game` | | Export for game engines: a plain glTF without the compression extensions, objects at scale 1, each building in its own object (`building <n>`, the n-th of the `buildings` extras), and `<name>.collision.glb`, a light mesh of the ground and buildings to use as a collider |
+| `--no-windows` | | Bare walls: facades keep their material and color but lose their windows, doors and shop fronts |
 | `--no-cache` | | Download everything again instead of reusing the cache (`$OPENSCAPE_CACHE`, or `openscape` in the user cache folder) |
 | `-h`, `--help` / `-V`, `--version` | | Show the help or the version |

@@ -5,6 +5,17 @@ use rayon::prelude::*;
 
 const MAX_PHOTO_SIDE: f64 = 12_000.0;
 
+pub fn plain(photo: &RgbImage) -> bool {
+    let shades: Vec<u8> = photo
+        .pixels()
+        .step_by(97)
+        .map(|pixel| ((pixel[0] as u16 + pixel[1] as u16 + pixel[2] as u16) / 3) as u8)
+        .collect();
+    let lowest = shades.iter().copied().min().unwrap_or(0);
+    let highest = shades.iter().copied().max().unwrap_or(0);
+    highest - lowest < 8
+}
+
 pub struct Service {
     pub url: &'static str,
     pub crs: &'static str,

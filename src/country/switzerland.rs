@@ -1,9 +1,10 @@
 use super::osm::{self, Degrees};
 use super::swiss_grid::{to_lv95, to_wgs84};
-use super::wms::Service;
-use super::{Country, Place, Railway, Street, Vegetation};
+use super::elevation::heights_from;
+use super::wms::{Service, plain};
+use super::{Country, Facts, Place, Railway, Record, Street, Vegetation};
 use crate::building::Building;
-use crate::geometry::Ring;
+use crate::geometry::{Ring, encloses};
 use crate::grid::Grid;
 use crate::http::get;
 use crate::scene::{self, Area, LidarPoint};
@@ -11,9 +12,10 @@ use image::RgbImage;
 use rayon::prelude::*;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::io::Cursor;
 
 const SEARCH: &str = "https://api3.geo.admin.ch/rest/services/api/SearchServer";
+const REGISTER: &str = "https://api3.geo.admin.ch/rest/services/ech/MapServer/identify";
+const REGISTER_PAGE: usize = 200;
 const STAC: &str = "https://data.geo.admin.ch/api/stac/v1/collections";
 const WMS: Service = Service {
     url: "https://wms.geo.admin.ch/",
@@ -21,6 +23,7 @@ const WMS: Service = Service {
     max_side: 4000,
 };
 const TILE_METERS: f64 = 1000.0;
+const PHOTO_OF_1946: &str = "ch.swisstopo.swissimage-product_1946";
 
 type TileHeights = ((u32, u32), Vec<f32>);
 
@@ -58,7 +61,7 @@ impl Country for Switzerland {
     }
 
     fn credit(&self) -> &'static str {
-        "swisstopo swissSURFACE3D, SWISSIMAGE and swissALTI3D; OpenStreetMap contributors, ODbL"
+        "swisstopo swissSURFACE3D, SWISSIMAGE and swissALTI3D; Federal Statistical Office RegBL; OpenStreetMap contributors, ODbL"
     }
 
     fn locate(&self, address: &str) -> crate::Result<Place> {
@@ -94,6 +97,11 @@ impl Country for Switzerland {
 
     fn aerial_photo(&self, area: &Area, meters_per_pixel: f64) -> crate::Result<RgbImage> {
         WMS.photo("ch.swisstopo.swissimage", area, meters_per_pixel)
+    }
+
+    fn old_photos(&self, area: &Area, meters_per_pixel: f64) -> crate::Result<Vec<(String, RgbImage)>> {
+        let photo = WMS.photo(PHOTO_OF_1946, area, meters_per_pixel)?;
+        Ok(if plain(&photo) { Vec::new() } else { vec![("1946".to_string(), photo)] })
     }
 
     fn terrain(&self, area: &Area, cell: f64) -> crate::Result<Grid> {
@@ -148,6 +156,37 @@ impl Country for Switzerland {
     fn railways(&self, area: &Area) -> crate::Result<Vec<Railway>> {
         osm::railways(&degrees(area), &to_lv95)
     }
+
+    fn records(&self, area: &Area) -> crate::Result<Vec<Record>> {
+        let buildings = self.buildings(area)?;
+        let envelope = format!("{},{},{},{}", area.min_x, area.min_y, area.max_x, area.max_y);
+        let limit = REGISTER_PAGE.to_string();
+        let mut entries = Vec::new();
+        for page in 0.. {
+            let offset = (page * REGISTER_PAGE).to_string();
+            let body: Value = serde_json::from_slice(&get(
+                REGISTER,
+                &[
+                    ("geometryType", "esriGeometryEnvelope"),
+                    ("geometry", envelope.as_str()),
+                    ("mapExtent", envelope.as_str()),
+                    ("imageDisplay", "500,500,96"),
+                    ("tolerance", "0"),
+                    ("layers", "all:ch.bfs.gebaeude_wohnungs_register"),
+                    ("sr", "2056"),
+                    ("returnGeometry", "false"),
+                    ("limit", limit.as_str()),
+                    ("offset", offset.as_str()),
+                ],
+            )?)?;
+            let found = body["results"].as_array().map_or(0, Vec::len);
+            entries.extend(register_entries_from(&body));
+            if found < REGISTER_PAGE {
+                break;
+            }
+        }
+        Ok(records_from_register(&entries, &buildings))
+    }
 }
 
 fn degrees(area: &Area) -> Degrees {
@@ -183,6 +222,61 @@ fn place_from(body: &Value, address: &str) -> crate::Result<Place> {
         latitude: attributes["lat"].as_f64().ok_or_else(not_found)?,
         longitude: attributes["lon"].as_f64().ok_or_else(not_found)?,
     })
+}
+
+fn register_entries_from(body: &Value) -> Vec<([f64; 2], u32)> {
+    body["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|result| {
+            let attributes = &result["attributes"];
+            let built = attributes["gbauj"]
+                .as_u64()
+                .map(|year| year as u32)
+                .or_else(|| period_year(attributes["gbaup"].as_u64()?))?;
+            Some(([attributes["gkode"].as_f64()?, attributes["gkodn"].as_f64()?], built))
+        })
+        .collect()
+}
+
+fn period_year(code: u64) -> Option<u32> {
+    Some(match code {
+        8011 => 1900,
+        8012 => 1932,
+        8013 => 1953,
+        8014 => 1965,
+        8015 => 1975,
+        8016 => 1983,
+        8017 => 1988,
+        8018 => 1993,
+        8019 => 1998,
+        8020 => 2003,
+        8021 => 2008,
+        8022 => 2013,
+        8023 => 2018,
+        _ => return None,
+    })
+}
+
+fn records_from_register(entries: &[([f64; 2], u32)], buildings: &[Building]) -> Vec<Record> {
+    buildings
+        .iter()
+        .filter_map(|building| {
+            let built = entries
+                .iter()
+                .filter(|(point, _)| encloses(&building.rings, point[0], point[1]))
+                .map(|&(_, built)| built)
+                .min()?;
+            Some(Record {
+                outline: building.rings.clone(),
+                facts: Facts {
+                    built: Some(built),
+                    ..Facts::default()
+                },
+            })
+        })
+        .collect()
 }
 
 fn spans_several_communes(attributes: &Value) -> bool {
@@ -287,15 +381,6 @@ fn newest_tiles(items: &[Value], suffix: &str) -> Vec<Tile> {
     tiles
 }
 
-fn heights_from(bytes: &[u8]) -> crate::Result<((u32, u32), Vec<f32>)> {
-    let mut decoder = tiff::decoder::Decoder::new(Cursor::new(bytes))?;
-    let size = decoder.dimensions()?;
-    match decoder.read_image()? {
-        tiff::decoder::DecodingResult::F32(heights) => Ok((size, heights)),
-        _ => Err("the swissALTI3D tile does not hold 32-bit heights".into()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,6 +427,28 @@ mod tests {
         assert!(!place.label.contains('<'));
         assert!((place.x - 2_600_423.0).abs() < 5.0 && (place.y - 1_199_521.0).abs() < 5.0);
         assert!((place.latitude - 46.9468).abs() < 0.001 && (place.longitude - 7.4442).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_building_takes_its_construction_year_from_the_register_or_the_middle_of_its_period() {
+        let body = serde_json::json!({ "results": [
+            { "attributes": { "gbauj": 1932, "gbaup": 8012, "gkode": 5.0, "gkodn": 5.0 } },
+            { "attributes": { "gbauj": null, "gbaup": 8013, "gkode": 6.0, "gkodn": 6.0 } },
+            { "attributes": { "gbauj": null, "gbaup": null, "gkode": 50.0, "gkodn": 5.0 } },
+        ] });
+        let square = |west: f64| vec![vec![[west, 0.0], [west + 10.0, 0.0], [west + 10.0, 10.0], [west, 10.0], [west, 0.0]]];
+        let buildings = [
+            Building { rings: square(0.0), ..Building::default() },
+            Building { rings: square(45.0), ..Building::default() },
+        ];
+
+        let entries = register_entries_from(&body);
+        let records = records_from_register(&entries, &buildings);
+
+        assert_eq!(entries.iter().map(|&(_, built)| built).collect::<Vec<_>>(), [1932, 1953]);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].facts.built, Some(1932));
+        assert_eq!(records[0].outline, buildings[0].rings);
     }
 
     #[test]

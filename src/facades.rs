@@ -3,6 +3,9 @@ use image::{Rgb, RgbImage};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
+const SMALL_HOUSE_HEIGHT: f64 = 8.0;
+const SMALL_HOUSE_SPACING: f64 = 1.4;
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Openings {
     Windows,
@@ -119,10 +122,13 @@ impl Style {
         } else {
             Look::plain(openings, material)
         };
+        let small_house = building.floors.is_some_and(|floors| floors <= 2.0)
+            || building.height.is_some_and(|height| height <= SMALL_HOUSE_HEIGHT);
+        let spacing = if small_house { SMALL_HOUSE_SPACING } else { 1.0 };
         Style {
             look,
             floor_height,
-            bay_width: [2.6, 3.0, 3.4][pick(24, 3) as usize],
+            bay_width: [3.0, 3.5, 4.0][pick(24, 3) as usize] * spacing,
             tint: 0.92 + 0.16 * pick(32, 100) as f64 / 100.0,
             shops,
             mansard,
@@ -398,6 +404,27 @@ mod tests {
             .count();
         assert!(glowing > 0 && glowing < glass);
         assert!(night.get_pixel(2, 2).0[0] < day.get_pixel(2, 2).0[0] / 2);
+    }
+
+    #[test]
+    fn a_small_house_has_its_windows_further_apart_than_a_block_of_flats() {
+        let house = Building {
+            rings: vec![vec![[0.0, 0.0]]],
+            floors: Some(2.0),
+            height: Some(7.0),
+            ..Building::default()
+        };
+        let flats = Building {
+            floors: Some(5.0),
+            height: Some(16.0),
+            ..house.clone()
+        };
+
+        let (house, flats) = (Style::of(Some(&house)), Style::of(Some(&flats)));
+
+        assert_eq!(house.look.openings, Openings::Windows);
+        assert!(house.bay_width > 4.19);
+        assert!((house.bay_width / flats.bay_width - SMALL_HOUSE_SPACING).abs() < 1e-9);
     }
 
     #[test]

@@ -53,7 +53,7 @@ pub fn to_wgs84(east: f64, north: f64) -> [f64; 2] {
     [latitude.to_degrees(), longitude.to_degrees()]
 }
 
-fn geocentric(latitude: f64, longitude: f64, a: f64, e2: f64) -> [f64; 3] {
+pub(super) fn geocentric(latitude: f64, longitude: f64, a: f64, e2: f64) -> [f64; 3] {
     let sine = latitude.sin();
     let normal = a / (1.0 - e2 * sine * sine).sqrt();
     [
@@ -63,7 +63,7 @@ fn geocentric(latitude: f64, longitude: f64, a: f64, e2: f64) -> [f64; 3] {
     ]
 }
 
-fn geographic(x: f64, y: f64, z: f64, a: f64, e2: f64) -> (f64, f64) {
+pub(super) fn geographic(x: f64, y: f64, z: f64, a: f64, e2: f64) -> (f64, f64) {
     let longitude = y.atan2(x);
     let across = x.hypot(y);
     let mut latitude = z.atan2(across * (1.0 - e2));

@@ -376,6 +376,24 @@ fn fitted_bay(wall: f64, usual: f64) -> f64 {
     wall / (wall / usual).round().max(1.0)
 }
 
+pub fn without_openings(mesh: &mut Mesh) {
+    for surface in std::mem::take(&mut mesh.facades) {
+        let openings = match surface.look.openings {
+            Openings::Mansard | Openings::Zinc => Openings::Zinc,
+            _ => Openings::Blind,
+        };
+        let look = Look::plain(openings, surface.look.material);
+        let ((old_bays, old_floors), (bays, floors)) = (surface.look.openings.tile(), openings.tile());
+        let stretch = [old_bays as f32 / bays as f32, old_floors as f32 / floors as f32];
+        let bare = facade_surface(&mut mesh.facades, look);
+        let first = bare.positions.len() as u32;
+        bare.positions.extend(surface.positions);
+        bare.uvs.extend(surface.uvs.into_iter().map(|[u, v]| [u * stretch[0], v * stretch[1]]));
+        bare.colors.extend(surface.colors);
+        bare.triangles.extend(surface.triangles.into_iter().map(|triangle| triangle.map(|vertex| vertex + first)));
+    }
+}
+
 fn facade_surface(facades: &mut Vec<FacadeSurface>, look: Look) -> &mut FacadeSurface {
     let index = match facades.iter().position(|facade| facade.look == look) {
         Some(index) => index,

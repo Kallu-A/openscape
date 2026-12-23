@@ -2,6 +2,7 @@ use super::{Cover, Railway, Street, Vegetation};
 use crate::building::{Building, Kind, Material};
 use crate::geometry::Ring;
 use crate::http::get;
+use crate::scene::Area;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
@@ -24,6 +25,23 @@ pub struct Degrees {
     pub west: f64,
     pub north: f64,
     pub east: f64,
+}
+
+pub fn degrees_around(area: &Area, to_wgs84: Project, margin: f64) -> Degrees {
+    let corners = [
+        to_wgs84(area.min_x, area.min_y),
+        to_wgs84(area.max_x, area.min_y),
+        to_wgs84(area.max_x, area.max_y),
+        to_wgs84(area.min_x, area.max_y),
+    ];
+    let latitudes = corners.map(|[latitude, _]| latitude);
+    let longitudes = corners.map(|[_, longitude]| longitude);
+    Degrees {
+        south: latitudes.iter().copied().fold(f64::INFINITY, f64::min) - margin,
+        west: longitudes.iter().copied().fold(f64::INFINITY, f64::min) - margin,
+        north: latitudes.iter().copied().fold(f64::NEG_INFINITY, f64::max) + margin,
+        east: longitudes.iter().copied().fold(f64::NEG_INFINITY, f64::max) + margin,
+    }
 }
 
 pub fn buildings(bounds: &Degrees, project: Project) -> crate::Result<Vec<Building>> {

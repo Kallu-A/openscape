@@ -11,6 +11,7 @@ mod walls;
 pub use horizon::horizon;
 pub use rough::{collision, rough};
 pub use overlays::{rail_lines, street_lines, water_surfaces};
+pub use walls::without_openings;
 
 use crate::building::Building;
 use crate::facades::{Look, Style};
@@ -680,6 +681,20 @@ mod tests {
         }];
         let relief = Relief::measure(&points, &photo, &buildings, &area);
         build(&relief, &photo, &buildings, &area, [0.0, 0.0, relief.lowest], &keep, false)
+    }
+
+    #[test]
+    fn bare_walls_keep_every_wall_but_lose_their_windows_doors_and_dormers() {
+        let mut mesh = stepped_block(15.0);
+        let triangles: usize = mesh.facades.iter().map(|facade| facade.triangles.len()).sum();
+        assert!(mesh.facades.iter().any(|facade| facade.look.openings == Openings::Windows));
+
+        without_openings(&mut mesh);
+
+        assert_eq!(mesh.facades.iter().map(|facade| facade.triangles.len()).sum::<usize>(), triangles);
+        assert!(mesh.facades.iter().all(|facade| matches!(facade.look.openings, Openings::Blind | Openings::Zinc)));
+        let looks: Vec<_> = mesh.facades.iter().map(|facade| facade.look).collect();
+        assert!(looks.iter().enumerate().all(|(index, look)| !looks[..index].contains(look)));
     }
 
     #[test]

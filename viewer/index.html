@@ -1070,7 +1070,7 @@ function showEra(era) {
 function drawEraButtons() {
   panel.eraButtons.replaceChildren();
   if (!eras.size) {
-    panel.pastLabel.textContent = 'This scene has no photos of the past: make it again with --history (France only).';
+    panel.pastLabel.textContent = 'This scene has no photos of the past: make it again with --history (France and Switzerland).';
     return;
   }
   for (const era of [TODAY, ...[...eras].sort()]) {
@@ -1088,7 +1088,7 @@ panel.past.addEventListener('click', () => {
   panel.past.classList.toggle('active', opening);
   drawEraButtons();
   showEra(opening ? eraShown : TODAY);
-  if (!eras.size) panel.pastLabel.textContent = 'This scene has no photos of the past: make it again with --history (France only).';
+  if (!eras.size) panel.pastLabel.textContent = 'This scene has no photos of the past: make it again with --history (France and Switzerland).';
 });
 
 const PRICE_STOPS = [
@@ -1192,10 +1192,14 @@ function drawFacts() {
     return chip;
   }));
   const shown = [...counts.values()].reduce((sum, count) => sum + count, 0);
+  const swiss = info.country === 'ch';
+  const yearSource = swiss
+    ? 'the federal building register (RegBL)'
+    : 'the national building database (BDNB), or BD TOPO when it lacks the year';
   panel.factLabel.textContent = !shown
-    ? 'No building records here: they come from the French national building database (BDNB), for France only.'
+    ? 'No building records here: they come from the French national building database (BDNB) or the Swiss federal building register (RegBL).'
     : factShown === 'age'
-      ? `When each building was built, for ${shown.toLocaleString('en')} buildings, from the national building database (BDNB), or BD TOPO when it lacks the year. Click a building for its record.`
+      ? `When each building was built, for ${shown.toLocaleString('en')} buildings, from ${yearSource}. Click a building for its record.`
       : `Energy label (DPE) of ${shown.toLocaleString('en')} buildings, from A (thrifty) to G (energy sieve), gathered in the BDNB. Buildings never audited stay uncolored. Click a building for its record.`;
 }
 function showFacts(kind) {
@@ -1209,7 +1213,7 @@ function showFacts(kind) {
 panel.age.addEventListener('click', () => showFacts('age'));
 panel.energy.addEventListener('click', () => showFacts('energy'));
 
-const TIME_ZONES = { fr: 'Europe/Paris', ch: 'Europe/Zurich' };
+const TIME_ZONES = { fr: 'Europe/Paris', ch: 'Europe/Zurich', be: 'Europe/Brussels', nl: 'Europe/Amsterdam', lu: 'Europe/Luxembourg' };
 const SHADOW_REACH = 400;
 const SHADOW_PER_DISTANCE = 3;
 renderer.shadowMap.enabled = true;

@@ -100,14 +100,17 @@ struct Args {
     /// tinted with their color on the photo, instead of the aerial photo itself
     #[arg(long)]
     roof_textures: bool,
-    /// Also keep the aerial photos of the past (France: 1950-1965, 1965-1980, 1980-1995),
-    /// which the viewer can lay on the scene instead of today's
+    /// Also keep the aerial photos of the past (France: 1950-1965, 1965-1980, 1980-1995;
+    /// Switzerland: 1946), which the viewer can lay on the scene instead of today's
     #[arg(long)]
     history: bool,
     /// Export for game engines: a plain glTF without the compression extensions, and next to it
     /// <name>.collision.glb, a light mesh of the ground and buildings to use as a collider
     #[arg(long)]
     game: bool,
+    /// Bare walls: facades in their material and color, without windows, doors or shop fronts
+    #[arg(long)]
+    no_windows: bool,
     /// Download everything again instead of reusing what earlier runs kept
     /// (kept in $OPENSCAPE_CACHE, or the user cache folder under openscape)
     #[arg(long)]
@@ -291,6 +294,7 @@ fn report(
         (args.roof_textures, "roof textures"),
         (args.history, "photos of the past"),
         (args.game, "game export"),
+        (args.no_windows, "bare walls"),
         (args.no_horizon, "no landscape"),
     ]
     .iter()
@@ -639,7 +643,7 @@ fn make_part(
                 colored
             })
             .collect();
-        let mesh = mesh::build(
+        let mut mesh = mesh::build(
             &relief,
             &photo,
             &buildings,
@@ -648,6 +652,9 @@ fn make_part(
             keep,
             args.roof_textures,
         );
+        if args.no_windows {
+            mesh::without_openings(&mut mesh);
+        }
         Ok((colored, mesh))
     })?;
     let within = Area {
@@ -867,6 +874,7 @@ mod tests {
             tile_size: 50.0,
             roof_textures: true,
             history: false,
+            no_windows: false,
             game: false,
             no_cache: true,
         }

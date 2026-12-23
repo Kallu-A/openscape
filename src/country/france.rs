@@ -1,4 +1,4 @@
-use super::wms::{Piece, Service};
+use super::wms::{Piece, Service, plain};
 use super::{Country, Cover, Facts, Place, Railway, Record, Sale, Street, Vegetation};
 use crate::building::{Building, Kind, Material};
 use crate::geometry::Ring;
@@ -270,17 +270,6 @@ fn lambert_93(latitude: f64, longitude: f64) -> [f64; 2] {
         700_000.0 + radius * gamma.sin(),
         12_655_612.049_876 - radius * gamma.cos(),
     ]
-}
-
-fn plain(photo: &RgbImage) -> bool {
-    let shades: Vec<u8> = photo
-        .pixels()
-        .step_by(97)
-        .map(|pixel| ((pixel[0] as u16 + pixel[1] as u16 + pixel[2] as u16) / 3) as u8)
-        .collect();
-    let lowest = shades.iter().copied().min().unwrap_or(0);
-    let highest = shades.iter().copied().max().unwrap_or(0);
-    highest - lowest < 8
 }
 
 fn records_from(body: &Value) -> Vec<Record> {
