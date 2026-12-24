@@ -4,6 +4,15 @@ Type an address, get a textured 3D scene of the place, in Rust, from open data o
 
 Supported countries (`--country`): `fr` France (default), `ch` Switzerland, `be` Belgium (Flanders for now), `nl` Netherlands, `pl` Poland.
 
+<p align="center">
+  <img src="screen/1-toulouse-capitole.jpg" width="45%" alt="Place du Capitole, Toulouse">
+  <img src="screen/2-paris-place-des-vosges-sun.jpg" width="45%" alt="Place des Vosges, Paris, with the sun study shadows">
+  <br>
+  <img src="screen/3-annecy.webp" width="45%" alt="Annecy, the lake shore and the Pâquier">
+  <img src="screen/4-antwerpen-grote-markt.jpg" width="45%" alt="Grote Markt and the cathedral, Antwerp">
+</p>
+<p align="center"><sub>Toulouse, Paris with the sun study, Annecy, Antwerp</sub></p>
+
 ```sh
 openscape "place du capitole toulouse"
 ```
@@ -24,7 +33,7 @@ The GLB also opens in Blender, Godot, Unity (glTFast) or any glTF viewer, and th
 
 ## How it works
 
-The address is geocoded, and the LiDAR points of the square are downloaded piece by piece (Cloud Optimized Point Clouds, read with HTTP range requests), then colored with the aerial photo. For the mesh, the highest point of every 50 cm cell makes one continuous surface: roofs are fitted to planes inside each building outline, walls stand straight on the outlines with generated facades (floors, windows, shop fronts) tinted with the building's own color, and the trees found in the LiDAR come back as model trees. Each building also gets the yearly sunlight on its roof and, where the country publishes them, its sale prices, construction year and energy label, kept as data for the viewer, so a game engine imports the bare scene. Above a 500 m radius, the scene is built tile by tile, with a light version of each tile for the distance.
+The address is geocoded, and the LiDAR points of the square are downloaded piece by piece (Cloud Optimized Point Clouds, read with HTTP range requests), then colored with the aerial photo. For the mesh, the highest point of every 50 cm cell makes one continuous surface for the ground, and every building with an outline is built as a solid of its own: its roof is triangulated exactly inside the outline, courtyards included, each point on the roof plane found in the LiDAR around it, with a sharp ridge where two planes meet; its walls stand straight along the outline up to the roof edge, and a near-vertical drop inside the roof becomes a wall. The facades are generated (floors, windows with their shutters, curtains, balconies and flower boxes drawn window by window, shop fronts with their signs and awnings, weathering) and tinted with the building's own color, and the trees found in the LiDAR come back as model trees. Each building also gets the yearly sunlight on its roof and, where the country publishes them, its sale prices, construction year and energy label, kept as data for the viewer, so a game engine imports the bare scene. Above a 500 m radius, the scene is built tile by tile, with a light version of each tile for the distance.
 
 The code follows those steps, one folder each:
 
@@ -32,7 +41,7 @@ The code follows those steps, one folder each:
 |---|---|
 | `src/main.rs` | the command-line options |
 | `src/run/` | the run itself: one piece or tile by tile, each part step by step, progress bars, final summary, file names |
-| `src/country/` | the `Country` trait and one adapter per country (`france/` holds its BD TOPO, DVF and BDNB readers); `shared/` for OpenStreetMap, WMS and elevation services, `grids/` for the national coordinate systems |
+| `src/country/` | the `Country` trait, then one folder per country with everything about it (its sources, its coordinate system in `grid.rs`, its test answers in `fixtures/`), and `shared/` for what several countries use: OpenStreetMap, WMS, elevation services, datum shifts |
 | `src/lidar/` | LiDAR points: COPC reading, stand-in points where there is no survey, point colors |
 | `src/buildings/` | building outlines and what is known about them: facades, sale prices, records |
 | `src/relief/` | the 50 cm surface: cleanup, roof planes and materials, trees, sunlight on roofs |
@@ -82,11 +91,21 @@ Poland goes the same way with the national GUGiK data. Its point clouds are LAZ 
 
 The credits land in the files. OpenStreetMap is read through the public Overpass server, which can be busy: each request is retried, and a run on the same place reuses the cache.
 
+## Adding a country
+
+A country is one folder in `src/country/`, found when the project builds: nothing else to edit, the `--country` option, its aliases and the error message listing the countries all come from the folders.
+
+1. Create `src/country/<name>/mod.rs` with a type implementing the `Country` trait (code, English name, aliases, time zone, coordinate system, credit, then the sources: address search, LiDAR or surface model, aerial photo, terrain, buildings, water, vegetation, streets, railways; sales, past photos and building records are optional).
+2. Add `pub fn country() -> Box<dyn Country>` returning it.
+3. Put the national projection in `grid.rs` next to it, and the saved answers its tests read in `fixtures/`.
+
+`netherlands/` is the shortest example to copy: a surface and a terrain model served by a WCS (`shared/elevation.rs`), a WMS photo (`shared/wms.rs`), OpenStreetMap outlines (`shared/osm.rs`). The scene records the country's time zone, which the viewer's sun study uses.
+
 ## Limits
 
-- Walls get generic windows, not their real ones: one per bay of 3 to 4 m, wider on houses of two floors or less. `--no-windows` leaves bare walls instead.
+- Walls get generated windows, not their real ones: one per bay of 3 to 4 m, wider on houses of two floors or less, each window drawn with its own shutters, curtains or balcony out of four styles per kind of building. `--no-windows` leaves bare walls instead.
 - Trees are models, not their real shape: close trees in a row can merge into one.
-- Where a building outline and the LiDAR roof edge disagree by more than a meter, the steps stay.
+- A building stands on its recorded outline: whatever rises within 1.5 m outside it (overhangs, an outline set back from the facade) is levelled to the ground. Objects without an outline (market stalls, kiosks, sheds missing from the map) stay as raised ground, with rougher edges, and a step between two roof levels inside one outline follows the 50 cm grid.
 - The roof lean on the aerial photo is measured once for the whole square (once per tile with `--tiles`): where the photo is stitched from two flights, part of the roofs keep a small offset.
 - Time travel does not rebuild the past in 3D: it lays the old aerial photo flat on the bare ground, without today's buildings and trees, and Today brings the scene back as it was.
 - With `--game`, roofs and walls go to the building whose outline holds or nearly touches them: on terraced houses, a shared wall can land in the neighbor's object.
