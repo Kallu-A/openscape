@@ -6,6 +6,7 @@ mod overlays;
 mod roof_covers;
 mod rough;
 mod seasons;
+mod solids;
 mod walls;
 
 pub use horizon::horizon;
@@ -68,6 +69,7 @@ pub struct Provenance {
     pub country: String,
     pub coordinates: String,
     pub credit: String,
+    pub time_zone: String,
 }
 
 #[derive(Clone)]
@@ -160,9 +162,19 @@ pub fn build(
 ) -> Mesh {
     let surface = &relief.surface;
     let columns = surface.columns();
+    let standing = solids::standing(relief, buildings);
+    let under_solid = |x: f64, y: f64| {
+        let building = relief.buildings.at(x, y);
+        !building.is_nan() && standing[building as usize]
+    };
+    let overhangs = solids::overhangs(relief, &standing);
     let corners: Vec<[f64; 3]> = surface
         .cell_centers()
-        .map(|(x, y)| [x, y, surface.at(x, y)])
+        .enumerate()
+        .map(|(index, (x, y))| {
+            let z = if under_solid(x, y) || overhangs[index] { relief.ground.smooth_at(x, y) } else { surface.at(x, y) };
+            [x, y, z]
+        })
         .collect();
     let kept_cells = |low: f64, high: f64, first: f64, count: usize| {
         let inside =
@@ -302,6 +314,9 @@ pub fn build(
                 (row + 1) * columns + column + 1,
                 (row + 1) * columns + column,
             ];
+            if quad.iter().all(|&index| under_solid(corners[index][0], corners[index][1])) {
+                continue;
+            }
             if walls.add(&mut mesh, quad) {
                 continue;
             }
@@ -311,7 +326,7 @@ pub fn build(
             let heights = quad.map(|index| placed[index][2]);
             let rise = heights.iter().copied().fold(f64::NEG_INFINITY, f64::max)
                 - heights.iter().copied().fold(f64::INFINITY, f64::min);
-            let covering = ((roof_textures || rise > STEEP_ROOF_RISE) && !building.is_nan())
+            let covering = ((roof_textures || rise > STEEP_ROOF_RISE) && !building.is_nan() && !standing[building as usize])
                 .then(|| roofings.get(building as usize).copied().flatten())
                 .flatten();
             match covering {
@@ -350,6 +365,25 @@ pub fn build(
         &near_lamp,
     );
     ground::drop_unused_ground_vertices(&mut mesh);
+
+    let solids = solids::Solids {
+        relief,
+        buildings,
+        styles: &styles,
+        bases: &bases,
+        roofings: &roofings,
+        area,
+        origin,
+        roof_textures,
+    };
+    for (index, building) in buildings.iter().enumerate() {
+        let (low, high) = bounds(&building.rings);
+        if standing[index] && keep.contains((low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0) {
+            let base = if bases[index].is_finite() { bases[index] } else { relief.lowest };
+            let fallback = if tops[index].is_finite() { tops[index] } else { base + building.height.unwrap_or(6.0) };
+            solids.add(&mut mesh, index, fallback);
+        }
+    }
 
     for chimney in &relief.chimneys {
         if keep.contains(chimney.low[0], chimney.low[1]) {
@@ -547,11 +581,18 @@ mod tests {
     }
 
     #[test]
-    fn a_step_inside_the_roof_is_clad_in_zinc_while_the_street_facades_get_a_door_and_windows() {
+    fn a_low_step_inside_the_roof_is_a_blind_wall_of_the_building_while_the_street_facades_get_a_door_and_windows() {
         let mesh = stepped_block(13.0);
 
-        let zinc = facade_heights(&mesh, Openings::Zinc);
-        assert!(!zinc.is_empty() && zinc.iter().all(|&z| z > 8.9));
+        assert!(facade_heights(&mesh, Openings::Zinc).is_empty());
+        let step: Vec<&[f32; 3]> = mesh
+            .facades
+            .iter()
+            .filter(|facade| facade.look.openings == Openings::Blind)
+            .flat_map(|facade| &facade.positions)
+            .filter(|position| position[0].abs() < 0.5 && position[1].abs() < 5.0)
+            .collect();
+        assert!(!step.is_empty() && step.iter().all(|position| position[2] > 8.9));
         assert!(facade_heights(&mesh, Openings::Entrance).iter().any(|&z| z < 1.0));
         assert!(facade_heights(&mesh, Openings::Windows).iter().all(|&z| z > 2.99));
     }
@@ -645,16 +686,25 @@ mod tests {
     }
 
     #[test]
-    fn a_building_cut_by_the_edge_of_the_scene_ends_on_its_facade_instead_of_a_blank_plinth() {
-        let cut = build_kept(Area::around(-10.0, 0.0, 10.0));
+    fn a_building_straddling_two_tiles_is_built_whole_by_the_tile_holding_its_middle() {
+        let west = build_kept(Area {
+            max_x: 0.0,
+            ..Area::EVERYWHERE
+        });
+        let east = build_kept(Area {
+            min_x: 0.0,
+            ..Area::EVERYWHERE
+        });
 
-        assert!(
-            cut.facades
+        let walls_west_of_the_border = |mesh: &Mesh| {
+            mesh.facades
                 .iter()
-                .filter(|facade| facade.look.openings == Openings::Windows)
                 .flat_map(|facade| &facade.positions)
-                .any(|position| position[0].abs() < 1.0 && position[1].abs() < 4.0 && position[2] > 5.0)
-        );
+                .filter(|position| position[0] < -5.9 && position[2] > 5.0)
+                .count()
+        };
+        assert_eq!(walls_west_of_the_border(&west), 0);
+        assert!(walls_west_of_the_border(&east) > 0);
     }
 
     fn build_kept(keep: Area) -> Mesh {
@@ -701,7 +751,8 @@ mod tests {
     fn a_part_rising_floors_above_the_rest_of_its_outline_gets_windows_instead_of_zinc() {
         let mesh = stepped_block(15.0);
 
-        assert!(facade_heights(&mesh, Openings::Zinc).is_empty());
+        let zinc: Vec<&[f32; 3]> = mesh.facades.iter().filter(|facade| facade.look.openings == Openings::Zinc).flat_map(|facade| &facade.positions).collect();
+        assert!(zinc.is_empty(), "zinc at {zinc:?}");
         assert!(facade_heights(&mesh, Openings::Windows).iter().any(|&z| z > 12.0));
     }
 
@@ -768,6 +819,88 @@ mod tests {
         );
     }
 
+    fn scene_of(height: impl Fn(f64, f64) -> Option<f64>, outline: Vec<[f64; 2]>) -> Mesh {
+        let area = Area::around(0.0, 0.0, 20.0);
+        let mut points = Vec::new();
+        for i in 0..160 {
+            for j in 0..160 {
+                let x = -20.0 + (i as f64 + 0.5) * 0.25;
+                let y = -20.0 + (j as f64 + 0.5) * 0.25;
+                let (z, class) = height(x, y).map_or((0.0, 2), |z| (z, 6));
+                points.push(LidarPoint {
+                    position: [x, y, z],
+                    class,
+                });
+            }
+        }
+        let photo = RgbImage::from_pixel(160, 160, Rgb([200, 200, 200]));
+        let buildings = [Building {
+            rings: vec![outline],
+            kind: Kind::Home,
+            floors: Some(3.0),
+            height: Some(9.0),
+            ..Building::default()
+        }];
+        let relief = Relief::measure(&points, &photo, &buildings, &area);
+        build(&relief, &photo, &buildings, &area, [0.0, 0.0, relief.lowest], &Area::EVERYWHERE, false)
+    }
+
+    fn square(half: f64) -> Vec<[f64; 2]> {
+        vec![[-half, -half], [half, -half], [half, half], [-half, half], [-half, -half]]
+    }
+
+    #[test]
+    fn a_gable_roof_comes_out_as_two_flat_slopes_meeting_on_a_sharp_ridge() {
+        let mesh = scene_of(
+            |x, y| (x.abs() < 6.0 && y.abs() < 6.0).then(|| 15.0 - 0.5 * y.abs()),
+            square(6.0),
+        );
+
+        let roof: Vec<&[f32; 3]> = mesh
+            .ground_positions
+            .iter()
+            .filter(|position| position[0].abs() < 6.01 && position[1].abs() < 6.01 && position[2] > 11.0)
+            .collect();
+        assert!(roof.len() > 8);
+        let count = roof.len() as f32;
+        let (mean_across, mean_up) = (
+            roof.iter().map(|position| position[1].abs()).sum::<f32>() / count,
+            roof.iter().map(|position| position[2]).sum::<f32>() / count,
+        );
+        let slope = roof.iter().map(|position| (position[1].abs() - mean_across) * (position[2] - mean_up)).sum::<f32>()
+            / roof.iter().map(|position| (position[1].abs() - mean_across).powi(2)).sum::<f32>();
+        let stray = roof
+            .iter()
+            .map(|position| (position[2] - (mean_up + slope * (position[1].abs() - mean_across))).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(stray < 0.05, "roof points stray {stray} m from two flat slopes");
+        assert!((slope + 0.5).abs() < 0.05, "the slopes fall {slope} m per meter");
+        let ridge = mean_up - slope * mean_across;
+        assert!((ridge - 15.0).abs() < 0.2, "the ridge tops out at {ridge} m");
+    }
+
+    #[test]
+    fn a_roof_overhang_past_the_outline_is_not_left_standing_in_front_of_the_facade_but_a_low_stall_is_kept() {
+        let mesh = scene_of(
+            |x, y| {
+                if x.abs() < 6.0 && y.abs() < 6.0 {
+                    Some(12.0)
+                } else if (6.0..7.0).contains(&x) && y.abs() < 6.0 {
+                    Some(11.5)
+                } else if (7.0..12.0).contains(&x) && y.abs() < 3.0 {
+                    Some(3.0)
+                } else {
+                    None
+                }
+            },
+            square(6.0),
+        );
+
+        let walls: Vec<&[f32; 3]> = mesh.facades.iter().flat_map(|facade| &facade.positions).collect();
+        assert!(!walls.iter().any(|position| position[0] > 6.3 && position[2] > 5.0), "an overhang still stands out");
+        assert!(walls.iter().any(|position| position[0] > 8.0 && position[2] > 2.5), "the stall is gone");
+    }
+
     #[test]
     fn a_tall_block_gets_a_cornice_and_a_zinc_mansard_on_its_top_floor() {
         let area = Area::around(0.0, 0.0, 20.0);
@@ -825,7 +958,7 @@ mod tests {
         let mansard = heights(Openings::Mansard);
         let cornice = heights(Openings::Blind);
         assert!(!mansard.is_empty() && mansard.iter().all(|&z| z >= 11.99));
-        assert!(!cornice.is_empty() && cornice.iter().all(|&z| (11.49..=12.01).contains(&z)));
+        assert!(!cornice.is_empty() && cornice.iter().all(|&z| (11.49..=12.01).contains(&z)), "cornice at {cornice:?}");
         assert!(
             heights(Openings::Windows)
                 .iter()

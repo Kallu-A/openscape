@@ -32,7 +32,13 @@ pub struct Chimney {
     pub top: f64,
 }
 
-pub fn flatten(surface: &mut Grid, buildings: &Grid, count: usize) -> Vec<Chimney> {
+#[derive(Clone, Default)]
+pub struct RoofPlanes {
+    pub planes: Vec<Plane>,
+    pub labeled: Vec<([f64; 2], usize)>,
+}
+
+pub fn flatten(surface: &mut Grid, buildings: &Grid, count: usize) -> (Vec<Chimney>, Vec<RoofPlanes>) {
     let step = surface.cell_size();
     let mut roofs: Vec<Vec<[f64; 3]>> = vec![Vec::new(); count];
     for (x, y) in buildings.cell_centers() {
@@ -41,21 +47,23 @@ pub fn flatten(surface: &mut Grid, buildings: &Grid, count: usize) -> Vec<Chimne
             roofs[building as usize].push([x, y, surface.at(x, y)]);
         }
     }
-    let flattened_roofs: Vec<(Vec<[f64; 3]>, Vec<Chimney>)> =
+    let flattened_roofs: Vec<(Vec<[f64; 3]>, Vec<Chimney>, RoofPlanes)> =
         roofs.par_iter().map(|roof| flattened(roof, step)).collect();
     let mut chimneys = Vec::new();
-    for (cells, found) in flattened_roofs {
+    let mut planes = Vec::with_capacity(count);
+    for (cells, found, roof_planes) in flattened_roofs {
         for [x, y, z] in cells {
             surface.set(x, y, z);
         }
         chimneys.extend(found);
+        planes.push(roof_planes);
     }
-    chimneys
+    (chimneys, planes)
 }
 
-fn flattened(cells: &[[f64; 3]], step: f64) -> (Vec<[f64; 3]>, Vec<Chimney>) {
+fn flattened(cells: &[[f64; 3]], step: f64) -> (Vec<[f64; 3]>, Vec<Chimney>, RoofPlanes) {
     let Some(&[origin_x, origin_y, _]) = cells.first() else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), RoofPlanes::default());
     };
     let local: Vec<[f64; 3]> = cells
         .iter()
@@ -170,7 +178,14 @@ fn flattened(cells: &[[f64; 3]], step: f64) -> (Vec<[f64; 3]>, Vec<Chimney>) {
             [cells[index][0], cells[index][1], roof]
         })
         .collect();
-    (flat, chimneys)
+    let roof_planes = RoofPlanes {
+        planes: planes.iter().map(|&[a, b, c]| [a, b, c - a * origin_x - b * origin_y]).collect(),
+        labeled: (0..local.len())
+            .filter(|&index| !in_chimney[index])
+            .filter_map(|index| labels[index].map(|plane| ([cells[index][0], cells[index][1]], plane)))
+            .collect(),
+    };
+    (flat, chimneys, roof_planes)
 }
 
 fn find_regions(
@@ -406,7 +421,7 @@ mod tests {
                 surface.set(x, y, 0.0);
             }
         }
-        let chimneys = flatten(&mut surface, &buildings, 1);
+        let (chimneys, _) = flatten(&mut surface, &buildings, 1);
         (surface, chimneys)
     }
 

@@ -1,6 +1,6 @@
 use super::wfs::features;
 use crate::country::Sale;
-use crate::country::grids::lambert93::to_lambert93;
+use super::grid::to_lambert93;
 use crate::geo::area::Area;
 use crate::net::http::get;
 use rayon::prelude::*;
@@ -161,7 +161,7 @@ mod tests {
 
     #[test]
     fn property_sales_keep_homes_sold_outright_with_their_price_per_square_meter() {
-        let sales = sales_from(include_str!("../../../tests/fixtures/dvf/lyon_2e_2024.csv"));
+        let sales = sales_from(include_str!("fixtures/dvf/lyon_2e_2024.csv"));
 
         let mut prices: Vec<f64> = sales.iter().map(|sale| sale.price_per_square_meter).collect();
         prices.sort_by(f64::total_cmp);

@@ -1,4 +1,6 @@
-use super::grids::swiss::{to_lv95, to_wgs84};
+mod grid;
+
+use grid::{to_lv95, to_wgs84};
 use super::shared::elevation::heights_from;
 use super::shared::osm::{self, Degrees};
 use super::shared::wms::{Service, plain};
@@ -54,9 +56,25 @@ const MARGIN_DEGREES: f64 = 0.0005;
 
 pub struct Switzerland;
 
+pub fn country() -> Box<dyn Country> {
+    Box::new(Switzerland)
+}
+
 impl Country for Switzerland {
     fn code(&self) -> &'static str {
         "ch"
+    }
+
+    fn name(&self) -> &'static str {
+        "Switzerland"
+    }
+
+    fn aliases(&self) -> &'static [&'static str] {
+        &["switzerland", "suisse", "schweiz", "svizzera"]
+    }
+
+    fn time_zone(&self) -> &'static str {
+        "Europe/Zurich"
     }
 
     fn coordinates(&self) -> &'static str {
@@ -422,7 +440,7 @@ mod tests {
 
     #[test]
     fn a_swiss_search_answer_gives_the_plain_label_and_its_lv95_position() {
-        let body = fixture(include_str!("../../tests/fixtures/swisstopo/search.json"));
+        let body = fixture(include_str!("fixtures/swisstopo/search.json"));
 
         let place = place_from(&body, "Bundesplatz 3 Bern").unwrap();
 
@@ -473,8 +491,8 @@ mod tests {
 
     #[test]
     fn the_newest_flight_of_each_lidar_tile_is_read_and_only_when_it_is_cloud_optimized() {
-        let geneva = fixture(include_str!("../../tests/fixtures/swisstopo/surface3d_geneva.json"));
-        let bern = fixture(include_str!("../../tests/fixtures/swisstopo/surface3d_bern.json"));
+        let geneva = fixture(include_str!("fixtures/swisstopo/surface3d_geneva.json"));
+        let bern = fixture(include_str!("fixtures/swisstopo/surface3d_bern.json"));
 
         let geneva_tiles = newest_tiles(geneva["features"].as_array().unwrap(), ".copc.laz");
         let bern_tiles = newest_tiles(bern["features"].as_array().unwrap(), ".copc.laz");
@@ -489,8 +507,8 @@ mod tests {
 
     #[test]
     fn osm_buildings_and_streets_near_the_federal_palace_land_in_lv95() {
-        let buildings = fixture(include_str!("../../tests/fixtures/osm/buildings_bern.json"));
-        let roads = fixture(include_str!("../../tests/fixtures/osm/roads_bern.json"));
+        let buildings = fixture(include_str!("fixtures/osm/buildings_bern.json"));
+        let roads = fixture(include_str!("fixtures/osm/roads_bern.json"));
 
         let rings: Vec<Ring> = buildings["elements"]
             .as_array()

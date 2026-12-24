@@ -7,6 +7,7 @@ pub fn scene_extras(mesh: &Mesh, eras: &[(String, usize)]) -> Value {
         "night": mesh.night,
         "winter": mesh.winter,
         "country": mesh.provenance.country,
+        "time_zone": mesh.provenance.time_zone,
         "coordinates": mesh.provenance.coordinates,
         "origin": [mesh.origin[0], mesh.origin[1]],
         "lowest": mesh.origin[2],

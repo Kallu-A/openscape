@@ -1,4 +1,4 @@
-use super::swiss::{geocentric, geographic};
+use crate::country::shared::datum::{geocentric, geographic};
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 
 const HAYFORD_A: f64 = 6_378_388.0;

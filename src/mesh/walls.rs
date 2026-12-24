@@ -7,9 +7,10 @@ use crate::relief::Relief;
 use std::collections::HashMap;
 
 const CORNICE: f64 = 0.5;
+const FLOOR_TOLERANCE: f64 = 0.01;
 const NARROWEST_WINDOWED_WALL: f64 = 1.8;
 const HIGHEST_STREET_FOOT: f64 = 4.0;
-const INNER_FACADE_FLOORS: f64 = 1.5;
+pub(super) const INNER_FACADE_FLOORS: f64 = 1.5;
 const EAVE_INSET: f64 = 0.75;
 const WALL_STEP: f64 = 1.5;
 const ROOF_STEP: f64 = 3.0;
@@ -128,19 +129,6 @@ impl Walls<'_> {
 
         let mut pieces = Vec::new();
         if street_facade && flats {
-            let ground_floor = base + style.floor_height;
-            let street = if style.shops {
-                Openings::Shopfront
-            } else {
-                Openings::Entrance
-            };
-            let (below, above) = split_at_height(&quad_corners, ground_floor);
-            pieces.push(Piece {
-                look: style.look.with_openings(street),
-                polygon: below,
-                color,
-                bottom: base,
-            });
             let eave = facing
                 .filter(|_| extent > 0.0)
                 .and_then(|[out_east, out_north]| {
@@ -158,58 +146,9 @@ impl Walls<'_> {
                     tops.sort_by(f64::total_cmp);
                     tops.get(tops.len() / 4).copied()
                 })
-                .filter(|&eave| eave > ground_floor + CORNICE)
+                .filter(|&eave| eave > base + style.floor_height + CORNICE)
                 .map_or(top, |eave| eave.min(top));
-            let roof_line = if style.mansard {
-                eave - style.floor_height
-            } else {
-                eave
-            };
-            let whole_floors = ((roof_line - ground_floor) / style.floor_height).floor();
-            let last_floor = ground_floor + whole_floors * style.floor_height;
-            let band_from = if roof_line - last_floor >= CORNICE {
-                last_floor
-            } else {
-                roof_line - CORNICE
-            };
-            if band_from > ground_floor + 0.01 {
-                let (floors, rest) = split_at_height(&above, band_from);
-                let (band, roof) = split_at_height(&rest, roof_line);
-                pieces.push(Piece {
-                    look: style.look,
-                    polygon: floors,
-                    color,
-                    bottom: base,
-                });
-                pieces.push(Piece {
-                    look: Look::plain(Openings::Blind, Material::Render),
-                    polygon: band,
-                    color: cornice,
-                    bottom: base,
-                });
-                pieces.push(if style.mansard {
-                    Piece {
-                        look: Look::plain(Openings::Mansard, Material::Render),
-                        polygon: roof,
-                        color: zinc,
-                        bottom: roof_line,
-                    }
-                } else {
-                    Piece {
-                        look: style.look.with_openings(Openings::Blind),
-                        polygon: roof,
-                        color,
-                        bottom: base,
-                    }
-                });
-            } else {
-                pieces.push(Piece {
-                    look: Look::plain(Openings::Blind, Material::Render),
-                    polygon: above,
-                    color: cornice,
-                    bottom: base,
-                });
-            }
+            pieces = storeys(style, &quad_corners, base, eave, Shades { color, cornice, zinc });
         } else if street_facade {
             pieces.push(Piece {
                 look: style.look,
@@ -312,16 +251,91 @@ impl Walls<'_> {
     }
 }
 
-struct Layout {
-    start: [f64; 2],
-    along: [f64; 2],
-    bay_width: f64,
-    floor_height: f64,
-    base: f64,
-    narrow: bool,
+pub(super) struct Shades {
+    pub(super) color: [f64; 3],
+    pub(super) cornice: [f64; 3],
+    pub(super) zinc: [f64; 3],
 }
 
-fn lay(mesh: &mut Mesh, pieces: Vec<Piece>, layout: &Layout, origin: [f64; 3]) {
+pub(super) fn storeys(style: &Style, polygon: &[[f64; 3]], base: f64, eave: f64, shades: Shades) -> Vec<Piece> {
+    let Shades { color, cornice, zinc } = shades;
+    let mut pieces = Vec::new();
+    let ground_floor = base + style.floor_height;
+    let street = if style.shops {
+        Openings::Shopfront
+    } else {
+        Openings::Entrance
+    };
+    let (below, above) = split_at_height(polygon, ground_floor);
+    pieces.push(Piece {
+        look: style.look.with_openings(street),
+        polygon: below,
+        color,
+        bottom: base,
+    });
+    let roof_line = if style.mansard {
+        eave - style.floor_height
+    } else {
+        eave
+    };
+    let whole_floors = ((roof_line - ground_floor + FLOOR_TOLERANCE) / style.floor_height).floor();
+    let last_floor = ground_floor + whole_floors * style.floor_height;
+    let band_from = if roof_line - last_floor >= CORNICE {
+        last_floor
+    } else {
+        roof_line - CORNICE
+    };
+    if band_from > ground_floor + 0.01 {
+        let (floors, rest) = split_at_height(&above, band_from);
+        let (band, roof) = split_at_height(&rest, roof_line);
+        pieces.push(Piece {
+            look: style.look,
+            polygon: floors,
+            color,
+            bottom: base,
+        });
+        pieces.push(Piece {
+            look: Look::plain(Openings::Blind, Material::Render),
+            polygon: band,
+            color: cornice,
+            bottom: base,
+        });
+        pieces.push(if style.mansard {
+            Piece {
+                look: Look::plain(Openings::Mansard, Material::Render),
+                polygon: roof,
+                color: zinc,
+                bottom: roof_line,
+            }
+        } else {
+            Piece {
+                look: style.look.with_openings(Openings::Blind),
+                polygon: roof,
+                color,
+                bottom: base,
+            }
+        });
+    } else {
+        pieces.push(Piece {
+            look: Look::plain(Openings::Blind, Material::Render),
+            polygon: above,
+            color: cornice,
+            bottom: base,
+        });
+    }
+    pieces
+}
+
+pub(super) struct Layout {
+    pub(super) start: [f64; 2],
+    pub(super) along: [f64; 2],
+    pub(super) bay_width: f64,
+    pub(super) floor_height: f64,
+    pub(super) base: f64,
+    pub(super) narrow: bool,
+}
+
+pub(super) fn lay(mesh: &mut Mesh, pieces: Vec<Piece>, layout: &Layout, origin: [f64; 3]) {
     for Piece {
         look,
         polygon,
@@ -372,7 +386,7 @@ fn lay(mesh: &mut Mesh, pieces: Vec<Piece>, layout: &Layout, origin: [f64; 3]) {
     }
 }
 
-fn fitted_bay(wall: f64, usual: f64) -> f64 {
+pub(super) fn fitted_bay(wall: f64, usual: f64) -> f64 {
     wall / (wall / usual).round().max(1.0)
 }
 
@@ -411,11 +425,11 @@ fn facade_surface(facades: &mut Vec<FacadeSurface>, look: Look) -> &mut FacadeSu
     &mut facades[index]
 }
 
-struct Piece {
-    look: Look,
-    polygon: Vec<[f64; 3]>,
-    color: [f64; 3],
-    bottom: f64,
+pub(super) struct Piece {
+    pub(super) look: Look,
+    pub(super) polygon: Vec<[f64; 3]>,
+    pub(super) color: [f64; 3],
+    pub(super) bottom: f64,
 }
 
 fn split_at_height(polygon: &[[f64; 3]], level: f64) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {

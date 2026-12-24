@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn a_bd_topo_answer_is_read_into_buildings_with_their_courtyards_floors_height_and_walls() {
         let body: Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/ign/bd_topo_buildings.json"
+            "fixtures/ign/bd_topo_buildings.json"
         ))
         .unwrap();
 
@@ -165,7 +165,7 @@ mod tests {
     #[test]
     fn a_bd_topo_road_answer_keeps_the_named_streets_with_their_line_and_width() {
         let body: Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/ign/bd_topo_roads.json"
+            "fixtures/ign/bd_topo_roads.json"
         ))
         .unwrap();
 
@@ -188,7 +188,7 @@ mod tests {
     #[test]
     fn a_bd_topo_railway_answer_keeps_the_tram_line_with_its_nature() {
         let body: Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/ign/bd_topo_railways.json"
+            "fixtures/ign/bd_topo_railways.json"
         ))
         .unwrap();
 

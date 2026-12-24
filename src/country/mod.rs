@@ -1,12 +1,8 @@
-mod belgium;
-mod france;
-mod grids;
-mod netherlands;
-mod poland;
 mod shared;
-mod switzerland;
 #[cfg(test)]
 pub mod testland;
+
+include!(concat!(env!("OUT_DIR"), "/countries.rs"));
 
 use crate::buildings::Building;
 use crate::geo::area::Area;
@@ -68,6 +64,9 @@ pub struct Facts {
 
 pub trait Country: Sync {
     fn code(&self) -> &'static str;
+    fn name(&self) -> &'static str;
+    fn aliases(&self) -> &'static [&'static str];
+    fn time_zone(&self) -> &'static str;
     fn coordinates(&self) -> &'static str;
     fn credit(&self) -> &'static str;
     fn locate(&self, address: &str) -> crate::Result<Place>;
@@ -91,19 +90,13 @@ pub trait Country: Sync {
 }
 
 pub fn named(name: &str) -> crate::Result<Box<dyn Country>> {
-    match name.to_lowercase().as_str() {
-        "fr" | "france" => Ok(Box::new(france::France)),
-        "ch" | "switzerland" | "suisse" | "schweiz" | "svizzera" => {
-            Ok(Box::new(switzerland::Switzerland))
-        }
-        "be" | "belgium" | "belgique" | "belgie" | "belgië" => Ok(Box::new(belgium::Belgium)),
-        "nl" | "netherlands" | "nederland" | "pays-bas" => Ok(Box::new(netherlands::Netherlands)),
-        "pl" | "poland" | "polska" | "pologne" => Ok(Box::new(poland::Poland)),
-        other => Err(format!(
-            "no data sources for the country \"{other}\" yet, only fr (France), ch (Switzerland), be (Belgium), nl (Netherlands) and pl (Poland)"
-        )
-        .into()),
-    }
+    let wanted = name.to_lowercase();
+    let countries = registered();
+    let known: Vec<String> = countries.iter().map(|country| format!("{} ({})", country.code(), country.name())).collect();
+    countries
+        .into_iter()
+        .find(|country| country.code() == wanted || country.aliases().contains(&wanted.as_str()))
+        .ok_or_else(|| format!("no data sources for the country \"{name}\" yet, only {}", known.join(", ")).into())
 }
 
 #[cfg(test)]

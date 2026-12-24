@@ -1,4 +1,6 @@
-use super::grids::polish::{to_puwg92, to_wgs84};
+mod grid;
+
+use grid::{to_puwg92, to_wgs84};
 use super::shared::elevation::{self, Coverage};
 use super::shared::osm::{self, Degrees};
 use super::shared::wms::Service;
@@ -34,9 +36,25 @@ const MARGIN_DEGREES: f64 = 0.0005;
 
 pub struct Poland;
 
+pub fn country() -> Box<dyn Country> {
+    Box::new(Poland)
+}
+
 impl Country for Poland {
     fn code(&self) -> &'static str {
         "pl"
+    }
+
+    fn name(&self) -> &'static str {
+        "Poland"
+    }
+
+    fn aliases(&self) -> &'static [&'static str] {
+        &["poland", "polska", "pologne"]
+    }
+
+    fn time_zone(&self) -> &'static str {
+        "Europe/Warsaw"
     }
 
     fn coordinates(&self) -> &'static str {

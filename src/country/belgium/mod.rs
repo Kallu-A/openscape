@@ -1,4 +1,6 @@
-use super::grids::belgian::{to_lambert72, to_wgs84};
+mod grid;
+
+use grid::{to_lambert72, to_wgs84};
 use super::shared::elevation::{self, Coverage};
 use super::shared::osm::{self, Degrees};
 use super::shared::wms::Service;
@@ -27,16 +29,32 @@ const ELEVATION_CELL: f64 = 1.0;
 const PHOTO: Service = Service {
     url: "https://geo.api.vlaanderen.be/OMWRGBMRVL/wms",
     crs: "EPSG:31370",
-    max_side: 4000,
+    max_side: 2000,
     north_first: false,
 };
 const MARGIN_DEGREES: f64 = 0.0005;
 
 pub struct Belgium;
 
+pub fn country() -> Box<dyn Country> {
+    Box::new(Belgium)
+}
+
 impl Country for Belgium {
     fn code(&self) -> &'static str {
         "be"
+    }
+
+    fn name(&self) -> &'static str {
+        "Belgium"
+    }
+
+    fn aliases(&self) -> &'static [&'static str] {
+        &["belgium", "belgique", "belgie", "belgië"]
+    }
+
+    fn time_zone(&self) -> &'static str {
+        "Europe/Brussels"
     }
 
     fn coordinates(&self) -> &'static str {

@@ -81,7 +81,7 @@ mod tests {
 
     #[test]
     fn building_records_keep_their_year_energy_label_and_materials_and_drop_the_unknown() {
-        let body: Value = serde_json::from_str(include_str!("../../../tests/fixtures/bdnb/lyon_2e.json")).unwrap();
+        let body: Value = serde_json::from_str(include_str!("fixtures/bdnb/lyon_2e.json")).unwrap();
 
         let records = records_from(&body);
 

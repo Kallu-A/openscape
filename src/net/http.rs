@@ -113,6 +113,19 @@ fn byte_ranges(length: u64) -> Vec<(u64, u64)> {
 }
 
 fn byte_range(url: &str, start: u64, end: u64) -> crate::Result<Vec<u8>> {
+    let mut attempt = 1;
+    loop {
+        match whole_range(url, start, end) {
+            Err(_) if attempt < ATTEMPTS => {
+                thread::sleep(Duration::from_secs(1 << attempt));
+                attempt += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
+fn whole_range(url: &str, start: u64, end: u64) -> crate::Result<Vec<u8>> {
     let range = format!("bytes={start}-{end}");
     let mut response = call(|| ureq::get(url).header("Range", &range).call())?;
     let answered_from = response

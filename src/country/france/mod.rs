@@ -1,6 +1,7 @@
 mod bd_topo;
 mod bdnb;
 mod dvf;
+mod grid;
 mod wfs;
 
 use super::shared::wms::{Piece, Service, plain};
@@ -35,9 +36,25 @@ const ERAS: [(&str, &str); 3] = [
 
 pub struct France;
 
+pub fn country() -> Box<dyn Country> {
+    Box::new(France)
+}
+
 impl Country for France {
     fn code(&self) -> &'static str {
         "fr"
+    }
+
+    fn name(&self) -> &'static str {
+        "France"
+    }
+
+    fn aliases(&self) -> &'static [&'static str] {
+        &["france"]
+    }
+
+    fn time_zone(&self) -> &'static str {
+        "Europe/Paris"
     }
 
     fn coordinates(&self) -> &'static str {
@@ -215,12 +232,12 @@ fn heights_from(bytes: &[u8]) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::country::grids::lambert93::to_lambert93;
+    use super::grid::to_lambert93;
 
     #[test]
     fn a_geocoder_answer_gives_the_address_label_and_its_lambert_93_position() {
         let body: Value =
-            serde_json::from_str(include_str!("../../../tests/fixtures/ign/geocoder.json")).unwrap();
+            serde_json::from_str(include_str!("fixtures/ign/geocoder.json")).unwrap();
 
         let place = place_from(&body, "place bellecour lyon").unwrap();
 
@@ -249,7 +266,7 @@ mod tests {
 
     #[test]
     fn a_terrain_model_answer_is_read_as_heights_in_meters() {
-        let heights = heights_from(include_bytes!("../../../tests/fixtures/ign/rge_alti.bil"));
+        let heights = heights_from(include_bytes!("fixtures/ign/rge_alti.bil"));
 
         assert_eq!(heights.len(), 16);
         assert!(heights.iter().all(|height| (167.0..168.0).contains(height)));

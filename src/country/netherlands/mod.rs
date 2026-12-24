@@ -1,4 +1,6 @@
-use super::grids::dutch::{to_rd, to_wgs84};
+mod grid;
+
+use grid::{to_rd, to_wgs84};
 use super::shared::elevation::{self, Coverage};
 use super::shared::osm::{self, Degrees};
 use super::shared::wms::Service;
@@ -37,9 +39,25 @@ const MARGIN_DEGREES: f64 = 0.0005;
 
 pub struct Netherlands;
 
+pub fn country() -> Box<dyn Country> {
+    Box::new(Netherlands)
+}
+
 impl Country for Netherlands {
     fn code(&self) -> &'static str {
         "nl"
+    }
+
+    fn name(&self) -> &'static str {
+        "Netherlands"
+    }
+
+    fn aliases(&self) -> &'static [&'static str] {
+        &["netherlands", "nederland", "pays-bas"]
+    }
+
+    fn time_zone(&self) -> &'static str {
+        "Europe/Amsterdam"
     }
 
     fn coordinates(&self) -> &'static str {

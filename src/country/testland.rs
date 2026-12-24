@@ -82,6 +82,18 @@ impl Country for Testland {
         "tl"
     }
 
+    fn name(&self) -> &'static str {
+        "Testland"
+    }
+
+    fn aliases(&self) -> &'static [&'static str] {
+        &["testland"]
+    }
+
+    fn time_zone(&self) -> &'static str {
+        "UTC"
+    }
+
     fn coordinates(&self) -> &'static str {
         "Testland grid (meters)"
     }

@@ -242,7 +242,7 @@ modern.add(streetLabels);
 let buildings = [];
 let streets = [];
 let railways = [];
-const EMPTY_INFO = { origin: null, country: null, night: false, winter: false, lowest: null, latitude: null, longitude: null };
+const EMPTY_INFO = { origin: null, country: null, timeZone: null, night: false, winter: false, lowest: null, latitude: null, longitude: null };
 let info = { ...EMPTY_INFO };
 let hasHorizon = false;
 let haze = false;
@@ -324,6 +324,7 @@ function takeInfo(source) {
   info = {
     origin: source.origin ?? info.origin,
     country: source.country || info.country || 'fr',
+    timeZone: source.time_zone || info.timeZone,
     night: source.night ?? info.night,
     winter: source.winter ?? info.winter,
     lowest: source.lowest ?? info.lowest,
@@ -1302,7 +1303,7 @@ function placeSun() {
   }
   const [year, month, day] = panel.sunDate.value.split('-').map(Number);
   const hours = Number(panel.sunHour.value);
-  const zone = TIME_ZONES[info.country] ?? 'UTC';
+  const zone = info.timeZone ?? TIME_ZONES[info.country] ?? 'UTC';
   const offset = zoneOffset(new Date(Date.UTC(year, month - 1, day, 12)), zone);
   const { elevation, azimuth } = sunPosition(Date.UTC(year, month - 1, day) + hours * 3600000 - offset * 60000, info.latitude, info.longitude);
   const minutes = Math.round(hours * 60);

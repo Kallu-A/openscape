@@ -15,7 +15,7 @@ use crate::lidar::LidarPoint;
 use crate::photo::photo_color;
 use image::RgbImage;
 use rayon::prelude::*;
-use roofs::Chimney;
+use roofs::{Chimney, RoofPlanes};
 
 const USUAL_ROADWAY: f64 = 5.0;
 const PARKING_LANE: f64 = 5.0;
@@ -46,6 +46,7 @@ pub struct Relief {
     pub water: Grid,
     pub waters: Vec<WaterBody>,
     pub chimneys: Vec<Chimney>,
+    pub roof_planes: Vec<RoofPlanes>,
     pub lamps: Vec<Lamp>,
     pub facade: [f64; 3],
     pub canopy: [f64; 3],
@@ -109,7 +110,7 @@ impl Relief {
         cleanup::clear_poles(&mut surface, &building_cells, area);
         cleanup::clear_masts(&mut surface, &ground, &building_cells);
         cleanup::cut_to_outlines(&mut surface, &ground, &building_cells);
-        let chimneys = roofs::flatten(&mut surface, &building_cells, buildings.len());
+        let (chimneys, roof_planes) = roofs::flatten(&mut surface, &building_cells, buildings.len());
         let lean = lean::estimate_lean(&top, &ground, photo, area);
         let mut relief = Self {
             ground,
@@ -123,6 +124,7 @@ impl Relief {
             water: Grid::new(area, FINE_CELL),
             waters: Vec::new(),
             chimneys,
+            roof_planes,
             lamps,
             facade: [200.0, 188.0, 168.0],
             canopy: [80.0, 105.0, 65.0],

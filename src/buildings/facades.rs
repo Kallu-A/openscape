@@ -5,6 +5,9 @@ use std::hash::{Hash, Hasher};
 
 const SMALL_HOUSE_HEIGHT: f64 = 8.0;
 const SMALL_HOUSE_SPACING: f64 = 1.4;
+const VARIANTS: u64 = 4;
+const SIGN_COLORS: [[f64; 3]; 5] = [[0.18, 0.32, 0.24], [0.42, 0.13, 0.15], [0.16, 0.2, 0.36], [0.12, 0.12, 0.12], [0.82, 0.76, 0.6]];
+const CURTAIN_COLORS: [[f64; 3]; 4] = [[0.86, 0.83, 0.76], [0.93, 0.93, 0.9], [0.7, 0.62, 0.52], [0.62, 0.66, 0.7]];
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Openings {
@@ -21,8 +24,8 @@ pub enum Openings {
 impl Openings {
     pub fn tile(self) -> (u32, u32) {
         match self {
-            Openings::Windows => (4, 4),
-            Openings::Entrance | Openings::Mansard | Openings::Shopfront => (4, 1),
+            Openings::Windows => (6, 5),
+            Openings::Entrance | Openings::Mansard | Openings::Shopfront => (6, 1),
             Openings::Lancets => (2, 1),
             _ => (1, 1),
         }
@@ -36,6 +39,7 @@ pub struct Look {
     pub window: u8,
     pub shutters: u8,
     pub railings: bool,
+    pub variant: u8,
 }
 
 impl Look {
@@ -46,11 +50,15 @@ impl Look {
             window: 0,
             shutters: 0,
             railings: false,
+            variant: 0,
         }
     }
 
     pub fn with_openings(self, openings: Openings) -> Self {
-        Look::plain(openings, self.material)
+        Look {
+            variant: self.variant,
+            ..Look::plain(openings, self.material)
+        }
     }
 }
 
@@ -118,6 +126,7 @@ impl Style {
                 window: pick(0, 3) as u8,
                 shutters: pick(8, 5).saturating_sub(1) as u8,
                 railings: building.floors.unwrap_or(0.0) >= 4.0 && pick(16, 2) == 0,
+                variant: pick(40, VARIANTS) as u8,
             }
         } else {
             Look::plain(openings, material)
@@ -152,15 +161,15 @@ pub fn texture(look: Look, night: bool) -> RgbImage {
     let (bays, floors) = look.openings.tile();
     RgbImage::from_fn(64 * bays, 64 * floors, |x, y| {
         let (column, row, bay, floor) = (x % 64, y % 64, x / 64, y / 64);
-        let (color, glass) = opening_color(look, column, row, bay);
+        let (color, glass) = opening_color(look, column, row, bay, floor);
         let material = if glass {
             1.0
         } else {
-            material_shade(look.material, column, row)
+            material_shade(look.material, column, row) * weathering(look, x, y, column, row)
         };
         let color = match (night, glass) {
             (false, _) => color,
-            (true, true) if lit(look.openings, bay, floor) => match look.openings {
+            (true, true) if lit(look, bay, floor) => match look.openings {
                 Openings::Lancets => [0.8, 0.62, 0.4],
                 Openings::Shopfront => [0.85, 0.7, 0.48],
                 _ => [0.95, 0.78, 0.5],
@@ -172,12 +181,41 @@ pub fn texture(look: Look, night: bool) -> RgbImage {
     })
 }
 
-fn lit(openings: Openings, bay: u32, floor: u32) -> bool {
-    match openings {
+fn chance(look: Look, bay: u32, floor: u32, salt: u32) -> u32 {
+    let mut value = (bay.wrapping_mul(73_856_093)) ^ (floor.wrapping_mul(19_349_663)) ^ (u32::from(look.variant).wrapping_mul(83_492_791)) ^ salt.wrapping_mul(2_654_435_761);
+    value ^= value >> 15;
+    value = value.wrapping_mul(2_246_822_519);
+    value ^= value >> 13;
+    value
+}
+
+fn lit(look: Look, bay: u32, floor: u32) -> bool {
+    match look.openings {
         Openings::Lancets => true,
-        Openings::Shopfront => bay != 2,
-        _ => (bay.wrapping_mul(73_856_093) ^ floor.wrapping_mul(19_349_663)) % 5 < 2,
+        Openings::Shopfront => !chance(look, bay, floor, 1).is_multiple_of(4),
+        _ => chance(look, bay, floor, 1) % 5 < 2,
     }
+}
+
+fn weathering(look: Look, x: u32, y: u32, column: u32, row: u32) -> f64 {
+    let grain = (chance(look, x, y, 7) % 1000) as f64 / 1000.0;
+    let blotch = |cell_x: u32, cell_y: u32| (chance(look, cell_x, cell_y, 11) % 1000) as f64 / 1000.0;
+    let (fx, fy) = ((x % 48) as f64 / 48.0, (y % 48) as f64 / 48.0);
+    let (cx, cy) = (x / 48, y / 48);
+    let stain = blotch(cx, cy) * (1.0 - fx) * (1.0 - fy)
+        + blotch(cx + 1, cy) * fx * (1.0 - fy)
+        + blotch(cx, cy + 1) * (1.0 - fx) * fy
+        + blotch(cx + 1, cy + 1) * fx * fy;
+    let streak = if matches!(look.openings, Openings::Windows | Openings::Entrance)
+        && (22..42).contains(&column)
+        && (51..64).contains(&row)
+        && !chance(look, x / 64, y / 64, 13).is_multiple_of(3)
+    {
+        0.93 + 0.07 * (row - 51) as f64 / 13.0
+    } else {
+        1.0
+    };
+    (0.985 + 0.03 * grain) * (0.96 + 0.06 * stain) * streak
 }
 
 fn material_shade(material: Material, column: u32, row: u32) -> f64 {
@@ -197,35 +235,52 @@ fn gray(shade: f64) -> [f64; 3] {
     [shade; 3]
 }
 
-fn window(look: Look, column: u32, row: u32) -> Option<([f64; 3], bool)> {
+fn window(look: Look, column: u32, row: u32, bay: u32, floor: u32) -> Option<([f64; 3], bool)> {
     let (left, right, top) = match look.window {
         0 => (23, 41, 14),
         1 => (22, 42, 12),
         _ => (20, 44, 8),
     };
     let bottom = 46;
+    let dice = chance(look, bay, floor, 3);
+    let closed = look.shutters > 0 && dice % 10 < 3;
+    let balcony = look.railings || (dice / 10).is_multiple_of(7);
+    let flowers = (dice / 70).is_multiple_of(9);
+    let dressing = dice / 630 % 10;
     let glass = (left..right).contains(&column) && (top..bottom).contains(&row);
     let frame = (left - 2..right + 2).contains(&column) && (top - 2..bottom + 2).contains(&row);
     let sill = (left - 4..right + 4).contains(&column) && (bottom + 2..bottom + 5).contains(&row);
-    let railing = look.railings
+    let railing = balcony
         && (left..right).contains(&column)
         && (bottom - 9..bottom).contains(&row)
         && (row == bottom - 9 || column.is_multiple_of(3));
-    let shutter = look.shutters > 0
+    let flower_box = flowers && (left - 2..right + 2).contains(&column) && (bottom - 3..bottom + 2).contains(&row);
+    let shutter_color = SHUTTER_COLORS[(look.shutters.max(1) as usize - 1) % SHUTTER_COLORS.len()];
+    let side_shutter = look.shutters > 0
+        && !closed
         && ((left - 10..left - 2).contains(&column) || (right + 2..right + 10).contains(&column))
         && (top - 2..bottom + 2).contains(&row);
-    if railing {
+    let slat = if row.is_multiple_of(3) { 0.85 } else { 1.0 };
+    if flower_box {
+        let leaf = (column + row * 3) % 5;
+        Some((if leaf == 0 { [0.7, 0.22, 0.25] } else { [0.25, 0.45, 0.22] }, false))
+    } else if railing {
         Some((gray(0.12), false))
+    } else if glass && closed {
+        Some((shutter_color.map(|channel| channel * slat), false))
     } else if glass {
-        Some((gray(0.2), true))
+        let shade = 0.16 + 0.03 * (dice / 6300 % 4) as f64;
+        let curtain = CURTAIN_COLORS[(dice / 25_200 % 4) as usize];
+        let width = right - left;
+        match dressing {
+            4..=6 if column < left + width / 4 || column >= right - width / 4 => Some((curtain.map(|channel| channel * 0.8), true)),
+            7 | 8 if row < top + (bottom - top) / 2 && row.is_multiple_of(2) => Some((curtain.map(|channel| channel * 0.75), true)),
+            _ => Some((gray(shade), true)),
+        }
     } else if frame || sill {
         Some((gray(1.0), false))
-    } else if shutter {
-        let slat = if row.is_multiple_of(3) { 0.85 } else { 1.0 };
-        Some((
-            SHUTTER_COLORS[look.shutters as usize - 1].map(|channel| channel * slat),
-            false,
-        ))
+    } else if side_shutter {
+        Some((shutter_color.map(|channel| channel * slat), false))
     } else {
         None
     }
@@ -247,11 +302,37 @@ fn door(column: u32, row: u32) -> Option<([f64; 3], bool)> {
     }
 }
 
-fn opening_color(look: Look, column: u32, row: u32, bay: u32) -> ([f64; 3], bool) {
+fn shopfront(look: Look, column: u32, row: u32, bay: u32) -> ([f64; 3], bool) {
+    let (bays, _) = Openings::Shopfront.tile();
+    let shop = bay / 2;
+    let sign = SIGN_COLORS[(chance(look, shop, 0, 5) % SIGN_COLORS.len() as u32) as usize];
+    let awning = chance(look, shop, 0, 9).is_multiple_of(3);
+    let door_bay = u32::from(look.variant) % bays;
+    let glass = (4..60).contains(&column) && (12..60).contains(&row);
+    if row < 8 {
+        (sign, false)
+    } else if awning && (8..18).contains(&row) && column.is_multiple_of(2) {
+        (if (column / 6).is_multiple_of(2) { sign } else { gray(0.92) }, false)
+    } else if awning && (8..18).contains(&row) {
+        (if (column / 6).is_multiple_of(2) { sign.map(|channel| channel * 0.85) } else { gray(0.85) }, false)
+    } else if bay == door_bay && (20..44).contains(&column) && row >= 14 {
+        (if (30..34).contains(&column) { gray(0.35) } else { [0.3, 0.22, 0.16] }, false)
+    } else if glass && (30..34).contains(&column) {
+        (gray(0.5), false)
+    } else if glass {
+        (gray(0.15 + 0.04 * (chance(look, bay, 0, 15) % 3) as f64), true)
+    } else if row >= 60 {
+        (gray(0.7), false)
+    } else {
+        (gray(0.86), false)
+    }
+}
+
+fn opening_color(look: Look, column: u32, row: u32, bay: u32, floor: u32) -> ([f64; 3], bool) {
     let wall = (gray(0.86), false);
     match look.openings {
-        Openings::Windows => window(look, column, row).unwrap_or(wall),
-        Openings::Entrance if bay == 1 => door(column, row).unwrap_or(wall),
+        Openings::Windows => window(look, column, row, bay, floor).unwrap_or(wall),
+        Openings::Entrance if bay == u32::from(look.variant) % Openings::Entrance.tile().0 => door(column, row).unwrap_or(wall),
         Openings::Entrance => window(
             Look {
                 railings: false,
@@ -259,22 +340,11 @@ fn opening_color(look: Look, column: u32, row: u32, bay: u32) -> ([f64; 3], bool
             },
             column,
             row,
+            bay,
+            floor,
         )
         .unwrap_or(wall),
-        Openings::Shopfront => {
-            let glass = (4..60).contains(&column) && (12..60).contains(&row);
-            if row < 8 {
-                (gray(0.55), false)
-            } else if glass && (30..34).contains(&column) {
-                (gray(0.5), false)
-            } else if glass {
-                (gray(0.18), true)
-            } else if row >= 60 {
-                (gray(0.7), false)
-            } else {
-                wall
-            }
-        }
+        Openings::Shopfront => shopfront(look, column, row, bay),
         Openings::Lancets => {
             let offset = (column as f64 - 31.5).abs();
             let half_width = |row: u32| {
@@ -425,6 +495,25 @@ mod tests {
         assert_eq!(house.look.openings, Openings::Windows);
         assert!(house.bay_width > 4.19);
         assert!((house.bay_width / flats.bay_width - SMALL_HOUSE_SPACING).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_windows_of_one_facade_differ_from_one_another_and_from_another_building_of_the_same_kind() {
+        let look = Look {
+            shutters: 1,
+            ..Look::plain(Openings::Windows, Material::Render)
+        };
+        let other = Look { variant: 2, ..look };
+
+        let (one, two) = (texture(look, false), texture(other, false));
+
+        let window = |image: &RgbImage, bay: u32, floor: u32| -> Vec<u8> {
+            (0..64).flat_map(|y| (0..64).flat_map(move |x| image.get_pixel(bay * 64 + x, floor * 64 + y).0)).collect()
+        };
+        let windows: Vec<Vec<u8>> = (0..6).flat_map(|bay| (0..5).map(move |floor| (bay, floor))).map(|(bay, floor)| window(&one, bay, floor)).collect();
+        let distinct = windows.iter().enumerate().filter(|(index, pixels)| !windows[..*index].contains(pixels)).count();
+        assert!(distinct >= 10, "only {distinct} different windows out of 30");
+        assert_ne!(one.as_raw(), two.as_raw());
     }
 
     #[test]

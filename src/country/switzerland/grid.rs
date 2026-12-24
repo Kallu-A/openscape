@@ -1,3 +1,4 @@
+use crate::country::shared::datum::{geocentric, geographic};
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 
 const BESSEL_A: f64 = 6_377_397.155;
@@ -51,29 +52,6 @@ pub fn to_wgs84(east: f64, north: f64) -> [f64; 2] {
     let (latitude, longitude) =
         geographic(x + SHIFT[0], y + SHIFT[1], z + SHIFT[2], WGS84_A, WGS84_E2);
     [latitude.to_degrees(), longitude.to_degrees()]
-}
-
-pub(super) fn geocentric(latitude: f64, longitude: f64, a: f64, e2: f64) -> [f64; 3] {
-    let sine = latitude.sin();
-    let normal = a / (1.0 - e2 * sine * sine).sqrt();
-    [
-        normal * latitude.cos() * longitude.cos(),
-        normal * latitude.cos() * longitude.sin(),
-        normal * (1.0 - e2) * sine,
-    ]
-}
-
-pub(super) fn geographic(x: f64, y: f64, z: f64, a: f64, e2: f64) -> (f64, f64) {
-    let longitude = y.atan2(x);
-    let across = x.hypot(y);
-    let mut latitude = z.atan2(across * (1.0 - e2));
-    for _ in 0..6 {
-        let sine = latitude.sin();
-        let normal = a / (1.0 - e2 * sine * sine).sqrt();
-        let height = across / latitude.cos() - normal;
-        latitude = z.atan2(across * (1.0 - e2 * normal / (normal + height)));
-    }
-    (latitude, longitude)
 }
 
 #[cfg(test)]

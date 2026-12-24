@@ -336,6 +336,7 @@ fn write_tiles(
         "night": args.night,
         "winter": args.winter,
         "country": provenance.country,
+        "time_zone": provenance.time_zone,
         "coordinates": provenance.coordinates,
         "origin": [origin[0], origin[1]],
         "lowest": origin[2],
@@ -366,6 +367,7 @@ fn provenance(country: &dyn Country) -> Provenance {
         country: country.code().to_string(),
         coordinates: country.coordinates().to_string(),
         credit: country.credit().to_string(),
+        time_zone: country.time_zone().to_string(),
     }
 }
 
