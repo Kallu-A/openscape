@@ -1,9 +1,9 @@
 use super::{Crown, Mesh, local, paint};
-use crate::geometry::noise;
+use crate::geo::geometry::noise;
 use crate::photo::sunlight;
 use crate::relief::Lamp;
-use crate::roofs::Chimney;
-use crate::trees::Tree;
+use crate::relief::roofs::Chimney;
+use crate::relief::trees::Tree;
 use std::f64::consts::PI;
 
 pub(super) fn add_lamp(mesh: &mut Mesh, lamp: &Lamp, origin: [f64; 3]) {

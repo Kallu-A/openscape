@@ -1,5 +1,5 @@
 use super::{LAMP_REACH, Mesh, paint};
-use crate::grid::Grid;
+use crate::geo::grid::Grid;
 use crate::relief::Lamp;
 use std::f64::consts::PI;
 use std::ops::Range;

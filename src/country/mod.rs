@@ -1,22 +1,18 @@
-mod belgian_grid;
 mod belgium;
-mod dutch_grid;
-mod elevation;
 mod france;
+mod grids;
 mod netherlands;
-mod osm;
 mod poland;
-mod polish_grid;
-mod swiss_grid;
+mod shared;
 mod switzerland;
 #[cfg(test)]
 pub mod testland;
-mod wms;
 
-use crate::building::Building;
-use crate::geometry::Ring;
-use crate::grid::Grid;
-use crate::scene::{Area, LidarPoint};
+use crate::buildings::Building;
+use crate::geo::area::Area;
+use crate::geo::geometry::Ring;
+use crate::geo::grid::Grid;
+use crate::lidar::LidarPoint;
 use image::RgbImage;
 
 pub struct Place {

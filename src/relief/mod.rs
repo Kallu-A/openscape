@@ -1,16 +1,21 @@
+pub mod roofing;
+pub mod roofs;
+pub mod solar;
+pub mod trees;
 mod cleanup;
 mod lean;
 
-use crate::building::Building;
+use crate::buildings::Building;
+use crate::buildings::facades::Style;
 use crate::country::Street;
-use crate::facades::Style;
-use crate::geometry::{Ring, bounds, encloses};
-use crate::grid::{FINE_CELL, Grid};
+use crate::geo::area::Area;
+use crate::geo::geometry::{Ring, bounds, encloses};
+use crate::geo::grid::{FINE_CELL, Grid};
+use crate::lidar::LidarPoint;
 use crate::photo::photo_color;
-use crate::roofs::{self, Chimney};
-use crate::scene::{Area, LidarPoint};
 use image::RgbImage;
 use rayon::prelude::*;
+use roofs::Chimney;
 
 const USUAL_ROADWAY: f64 = 5.0;
 const PARKING_LANE: f64 = 5.0;

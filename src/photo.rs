@@ -1,4 +1,4 @@
-use crate::scene::Area;
+use crate::geo::area::Area;
 use image::RgbImage;
 
 pub fn photo_color(photo: &RgbImage, area: &Area, x: f64, y: f64) -> [u8; 3] {

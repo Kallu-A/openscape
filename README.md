@@ -26,6 +26,20 @@ The GLB also opens in Blender, Godot, Unity (glTFast) or any glTF viewer, and th
 
 The address is geocoded, and the LiDAR points of the square are downloaded piece by piece (Cloud Optimized Point Clouds, read with HTTP range requests), then colored with the aerial photo. For the mesh, the highest point of every 50 cm cell makes one continuous surface: roofs are fitted to planes inside each building outline, walls stand straight on the outlines with generated facades (floors, windows, shop fronts) tinted with the building's own color, and the trees found in the LiDAR come back as model trees. Each building also gets the yearly sunlight on its roof and, where the country publishes them, its sale prices, construction year and energy label, kept as data for the viewer, so a game engine imports the bare scene. Above a 500 m radius, the scene is built tile by tile, with a light version of each tile for the distance.
 
+The code follows those steps, one folder each:
+
+| Folder | What it holds |
+|---|---|
+| `src/main.rs` | the command-line options |
+| `src/run/` | the run itself: one piece or tile by tile, each part step by step, progress bars, final summary, file names |
+| `src/country/` | the `Country` trait and one adapter per country (`france/` holds its BD TOPO, DVF and BDNB readers); `shared/` for OpenStreetMap, WMS and elevation services, `grids/` for the national coordinate systems |
+| `src/lidar/` | LiDAR points: COPC reading, stand-in points where there is no survey, point colors |
+| `src/buildings/` | building outlines and what is known about them: facades, sale prices, records |
+| `src/relief/` | the 50 cm surface: cleanup, roof planes and materials, trees, sunlight on roofs |
+| `src/mesh/` | the mesh: ground, walls, roofs, props, overlays, landscape |
+| `src/export/` | GLB (`glb/`) and PLY files |
+| `src/geo/`, `src/net/` | squares, rings and grids; HTTP with retries, byte ranges and the download cache |
+
 ## Countries
 
 What each country gives today:

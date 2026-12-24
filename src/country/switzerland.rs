@@ -1,13 +1,15 @@
-use super::osm::{self, Degrees};
-use super::swiss_grid::{to_lv95, to_wgs84};
-use super::elevation::heights_from;
-use super::wms::{Service, plain};
+use super::grids::swiss::{to_lv95, to_wgs84};
+use super::shared::elevation::heights_from;
+use super::shared::osm::{self, Degrees};
+use super::shared::wms::{Service, plain};
 use super::{Country, Facts, Place, Railway, Record, Street, Vegetation};
-use crate::building::Building;
-use crate::geometry::{Ring, encloses};
-use crate::grid::Grid;
-use crate::http::get;
-use crate::scene::{self, Area, LidarPoint};
+use crate::buildings::Building;
+use crate::geo::area::Area;
+use crate::geo::geometry::{Ring, encloses};
+use crate::geo::grid::Grid;
+use crate::lidar;
+use crate::lidar::LidarPoint;
+use crate::net::http::get;
 use image::RgbImage;
 use rayon::prelude::*;
 use serde_json::Value;
@@ -86,7 +88,7 @@ impl Country for Switzerland {
         let read: Vec<Vec<LidarPoint>> = tiles
             .par_iter()
             .filter_map(|tile| tile.url.as_deref())
-            .map(|url| scene::read_points(url, area))
+            .map(|url| lidar::read_points(url, area))
             .collect::<crate::Result<_>>()?;
         Ok(read
             .into_iter()

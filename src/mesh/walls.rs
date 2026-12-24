@@ -1,7 +1,7 @@
 use super::{FacadeSurface, Mesh, local};
-use crate::building::Material;
-use crate::facades::{Look, Openings, Style};
-use crate::outlines::Outlines;
+use crate::buildings::Material;
+use crate::buildings::facades::{Look, Openings, Style};
+use crate::buildings::outlines::Outlines;
 use crate::photo::sunlight;
 use crate::relief::Relief;
 use std::collections::HashMap;

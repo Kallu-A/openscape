@@ -1,6 +1,6 @@
 use super::Lamp;
-use crate::grid::Grid;
-use crate::scene::Area;
+use crate::geo::area::Area;
+use crate::geo::grid::Grid;
 use rayon::prelude::*;
 
 pub(super) fn clear_poles(surface: &mut Grid, buildings: &Grid, area: &Area) -> Vec<Lamp> {
@@ -361,10 +361,11 @@ pub(super) fn cut_to_outlines(surface: &mut Grid, ground: &Grid, buildings: &Gri
 
 #[cfg(test)]
 mod tests {
-    use crate::building::Building;
+    use crate::buildings::Building;
     use crate::country::Street;
     use crate::relief::Relief;
-    use crate::scene::{Area, LidarPoint};
+    use crate::geo::area::Area;
+    use crate::lidar::LidarPoint;
     use image::{Rgb, RgbImage};
 
     #[test]

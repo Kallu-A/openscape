@@ -1,6 +1,6 @@
 use super::{Horizon, local};
-use crate::grid::Grid;
-use crate::scene::Area;
+use crate::geo::area::Area;
+use crate::geo::grid::Grid;
 use image::RgbImage;
 
 pub fn horizon(

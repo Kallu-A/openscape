@@ -1,13 +1,14 @@
-use super::belgian_grid::{to_lambert72, to_wgs84};
-use super::elevation::{self, Coverage};
-use super::osm::{self, Degrees};
-use super::wms::Service;
+use super::grids::belgian::{to_lambert72, to_wgs84};
+use super::shared::elevation::{self, Coverage};
+use super::shared::osm::{self, Degrees};
+use super::shared::wms::Service;
 use super::{Country, Place, Railway, Street, Vegetation};
-use crate::building::Building;
-use crate::geometry::Ring;
-use crate::grid::Grid;
-use crate::http::get;
-use crate::scene::{Area, LidarPoint};
+use crate::buildings::Building;
+use crate::geo::area::Area;
+use crate::geo::geometry::Ring;
+use crate::geo::grid::Grid;
+use crate::lidar::LidarPoint;
+use crate::net::http::get;
 use image::RgbImage;
 use serde_json::Value;
 

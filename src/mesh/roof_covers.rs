@@ -1,5 +1,5 @@
 use super::{Mesh, local};
-use crate::roofing::Roofing;
+use crate::relief::roofing::Roofing;
 
 const TEXTURE_METERS: f64 = 2.0;
 const FLAT_SLOPE: f64 = 0.05;

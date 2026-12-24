@@ -1,6 +1,6 @@
 use super::{Mesh, local};
+use crate::geo::area::Area;
 use crate::relief::Relief;
-use crate::scene::Area;
 
 const ROUGH_CELL: f64 = 2.0;
 const COLLISION_CELL: f64 = 1.0;
@@ -72,7 +72,7 @@ pub fn collision(relief: &Relief, square: &Area, origin: [f64; 3]) -> (Vec<[f32;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::LidarPoint;
+    use crate::lidar::LidarPoint;
     use image::RgbImage;
 
     #[test]

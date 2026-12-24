@@ -1,7 +1,7 @@
 use crate::country::{Railway, Street};
-use crate::geometry::bounds;
+use crate::geo::area::Area;
+use crate::geo::geometry::bounds;
 use crate::relief::Relief;
-use crate::scene::Area;
 
 const USUAL_WIDTH: f64 = 5.0;
 const LINE_STEP: f64 = 2.0;
@@ -120,7 +120,7 @@ fn on_ground(line: &[[f64; 2]], relief: &Relief, origin: [f64; 3], keep: &Area) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::LidarPoint;
+    use crate::lidar::LidarPoint;
     use image::RgbImage;
 
     #[test]

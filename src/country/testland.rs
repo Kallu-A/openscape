@@ -1,8 +1,9 @@
 use super::{Country, Facts, Place, Railway, Record, Sale, Street, Vegetation};
-use crate::building::{Building, Kind};
-use crate::geometry::Ring;
-use crate::grid::Grid;
-use crate::scene::{Area, LidarPoint};
+use crate::buildings::{Building, Kind};
+use crate::geo::area::Area;
+use crate::geo::geometry::Ring;
+use crate::geo::grid::Grid;
+use crate::lidar::LidarPoint;
 use image::{Rgb, RgbImage};
 
 pub struct Testland;

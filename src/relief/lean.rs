@@ -1,5 +1,5 @@
-use crate::grid::Grid;
-use crate::scene::Area;
+use crate::geo::area::Area;
+use crate::geo::grid::Grid;
 use image::{RgbImage, imageops};
 use rayon::prelude::*;
 

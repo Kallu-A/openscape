@@ -13,18 +13,18 @@ pub use rough::{collision, rough};
 pub use overlays::{rail_lines, street_lines, water_surfaces};
 pub use walls::without_openings;
 
-use crate::building::Building;
-use crate::facades::{Look, Style};
-use crate::geometry::bounds;
-use crate::outlines::Outlines;
-use crate::photo::photo_color;
-use crate::relief::{Relief, median};
-use crate::roofing::{self, Roofing};
+use crate::buildings::Building;
+use crate::buildings::facades::{Look, Style};
+use crate::buildings::outlines::Outlines;
+use crate::buildings::prices::Price;
 use crate::country::Facts;
-use crate::prices::Price;
-use crate::solar::RoofSun;
-use crate::scene::Area;
-use crate::trees;
+use crate::geo::area::Area;
+use crate::geo::geometry::bounds;
+use crate::photo::photo_color;
+use crate::relief::roofing::{self, Roofing};
+use crate::relief::solar::RoofSun;
+use crate::relief::trees;
+use crate::relief::{Relief, median};
 use image::RgbImage;
 use rayon::prelude::*;
 use walls::Walls;
@@ -399,9 +399,9 @@ fn paint(mesh: &mut Mesh, position: [f32; 3], color: [f64; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::building::Kind;
-    use crate::facades::Openings;
-    use crate::scene::LidarPoint;
+    use crate::buildings::Kind;
+    use crate::buildings::facades::Openings;
+    use crate::lidar::LidarPoint;
     use image::Rgb;
 
     #[test]
